@@ -48,6 +48,7 @@ const eslintConfig = [...nextCoreWebVitals, ...nextTypescript, {
     "node_modules/**", ".next/**", "out/**", "build/**", "next-env.d.ts",
     "examples/**", "skills", "upload/**", "public/**", "scripts/**",
     "download/**", "tool-results/**", "tests/**", "mini-services/**",
+    "arbiter-dojo/**", "repos/**", "omnidecide-wasm-1.0.0/**",
   ]
 }];
 

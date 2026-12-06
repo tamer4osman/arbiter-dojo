@@ -31,12 +31,21 @@
   },
   "include": [
     "next-env.d.ts",
-    "**/*.ts",
-    "**/*.tsx",
+    "src/**/*.ts",
+    "src/**/*.tsx",
+    "e2e/**/*.ts",
+    "scripts/**/*.ts",
     ".next/types/**/*.ts",
     ".next/dev/types/**/*.ts"
   ],
   "exclude": [
-    "node_modules"
+    "node_modules",
+    "arbiter-dojo",
+    "omnidecide-wasm-1.0.0",
+    "repos",
+    "skills",
+    "examples",
+    "mini-services",
+    "tool-results"
   ]
 }
