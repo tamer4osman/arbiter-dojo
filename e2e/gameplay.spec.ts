@@ -26,23 +26,33 @@ async function ensureIdle(page: import('@playwright/test').Page): Promise<void> 
 }
 
 test.describe('boot & navigation', () => {
-  test('boots kernel + assets and reaches the menu', async ({ page }) => {
+  test('boots kernel + assets and reaches the title screen', async ({ page }) => {
     const errors = trackErrors(page);
     await page.goto('/');
     await expect(page.getByText(/Loading OmniDecide WASM kernel|Loading fight assets|Initializing/))
       .toBeVisible({ timeout: 10000 });
-    await expect(page.getByRole('button', { name: 'ENTER THE ARENA' }))
+    await expect(page.getByRole('button', { name: 'PRESS START' }))
       .toBeVisible({ timeout: 120000 });
-    await expect(page.getByText(/KERNEL: READY/)).toBeVisible();
+    await expect(page.getByText('CREDITS')).toBeVisible();
+    await expect(page.getByText(/OMNIDECIDE DECISION KERNEL/)).toBeVisible();
     expect(errors, errors.join('\n')).toEqual([]);
   });
 
-  test('setup: difficulty, persona and stage selection reach the fight', async ({ page }) => {
+  test('any key on the title screen opens character select', async ({ page }) => {
+    await bootToMenu(page);
+    await page.keyboard.press('Enter');
+    await expect(page.getByText('SELECT YOUR FIGHTER')).toBeVisible();
+  });
+
+  test('character select: pick a fighter, difficulty, persona and stage reach the fight', async ({ page }) => {
     const errors = trackErrors(page);
     await bootToMenu(page);
-    await page.getByRole('button', { name: 'ENTER THE ARENA' }).click();
-    await expect(page.getByText('MATCH SETUP')).toBeVisible();
+    await page.getByRole('button', { name: 'PRESS START' }).click();
+    await expect(page.getByText('SELECT YOUR FIGHTER')).toBeVisible();
 
+    // character select: default is Kaito; swap to VX-9 and back to Kaito
+    await page.getByRole('button', { name: /VX-9 ARBITER/ }).click();
+    await page.getByRole('button', { name: /KAITO REN/ }).click();
     await page.getByRole('button', { name: /ROOKIE/i }).click();
     await page.getByRole('button', { name: /COUNTER/i }).click();
     await page.getByRole('button', { name: 'HARBOR SIX' }).click();
@@ -54,14 +64,14 @@ test.describe('boot & navigation', () => {
     }, null, { timeout: 30000 });
     const cfg = await page.evaluate(() =>
       ((window as unknown as { __game: { cfg: Record<string, unknown> } }).__game).cfg);
-    expect(cfg).toMatchObject({ difficulty: 'rookie', persona: 'counter', stage: 'stage_docks' });
+    expect(cfg).toMatchObject({ playerChar: 'kaito', difficulty: 'rookie', persona: 'counter', stage: 'stage_docks' });
     expect(errors, errors.join('\n')).toEqual([]);
   });
 
-  test('setup shows the six-button controls table', async ({ page }) => {
+  test('select screen shows the six-button controls table', async ({ page }) => {
     await bootToMenu(page);
-    await page.getByRole('button', { name: 'ENTER THE ARENA' }).click();
-    await expect(page.getByText('MATCH SETUP')).toBeVisible();
+    await page.getByRole('button', { name: 'PRESS START' }).click();
+    await expect(page.getByText('SELECT YOUR FIGHTER')).toBeVisible();
     await expect(page.getByText('LIGHT PUNCH (fast)')).toBeVisible();
     await expect(page.getByText('HEAVY PUNCH (heavy)')).toBeVisible();
     await expect(page.getByText('LIGHT KICK (fast)')).toBeVisible();
@@ -311,8 +321,8 @@ test.describe('battle systems', () => {
     expect(running).toBe(true);
 
     await page.keyboard.press('Escape');
-    await page.getByRole('button', { name: 'QUIT TO MENU' }).click();
-    await expect(page.getByRole('button', { name: 'ENTER THE ARENA' })).toBeVisible();
+    await page.getByRole('button', { name: 'QUIT TO TITLE' }).click();
+    await expect(page.getByRole('button', { name: 'PRESS START' })).toBeVisible();
     expect(errors, errors.join('\n')).toEqual([]);
   });
 

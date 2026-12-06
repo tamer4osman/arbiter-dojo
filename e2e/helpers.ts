@@ -8,17 +8,17 @@ type GameProbe = Record<string, unknown> & {
     moveId?: string | null, vy?: number) => void;
 };
 
-/** Navigate to the app and wait until the main menu is interactive. */
+/** Navigate to the app and wait until the title screen is interactive. */
 export async function bootToMenu(page: Page): Promise<void> {
   await page.goto('/');
-  await page.getByRole('button', { name: 'ENTER THE ARENA' })
+  await page.getByRole('button', { name: 'PRESS START' })
     .waitFor({ state: 'visible', timeout: 120000 });
 }
 
-/** Full flow: boot -> menu -> setup -> fight, waiting for the game probe. */
+/** Full flow: boot -> title (credits) -> character select -> fight, waiting for the game probe. */
 export async function enterFight(page: Page): Promise<void> {
   await bootToMenu(page);
-  await page.getByRole('button', { name: 'ENTER THE ARENA' }).click();
+  await page.getByRole('button', { name: 'PRESS START' }).click();
   await page.getByRole('button', { name: 'FIGHT', exact: true })
     .waitFor({ state: 'visible', timeout: 30000 });
   await page.getByRole('button', { name: 'FIGHT', exact: true }).click();
@@ -45,7 +45,6 @@ export async function press(page: Page, code: string, ms = 80): Promise<void> {
 
 /** Evaluate a function against the running Game instance (`window.__game`).
  * Extra args are serialized into the page (closures are NOT available there). */
-/* eslint-disable-next-line @typescript-eslint/no-explicit-any */
 export async function withGame<T>(
   page: Page, fn: (g: GameProbe, ...args: any[]) => T, ...args: unknown[]): Promise<T> {
   return page.evaluate(({ src, a }: { src: string; a: unknown[] }) => {
