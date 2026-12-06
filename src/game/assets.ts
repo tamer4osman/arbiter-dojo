@@ -1,6 +1,6 @@
 /* Asset manifest loader: images + sprite registry. */
 
-export interface PoseEntry {
+interface PoseEntry {
   id: string;
   file: string;
   sheet: string;
@@ -11,9 +11,9 @@ export interface PoseEntry {
   draw_h: number;
 }
 
-export interface AssetEntry { file: string; w: number; h: number }
+interface AssetEntry { file: string; w: number; h: number }
 
-export interface Manifest {
+interface Manifest {
   poses: PoseEntry[];
   ui: Record<string, AssetEntry>;
   vfx: Record<string, AssetEntry>;
@@ -30,7 +30,7 @@ export interface Assets {
   stages: Map<string, HTMLImageElement>;
 }
 
-export async function loadManifest(): Promise<Manifest> {
+async function loadManifest(): Promise<Manifest> {
   const res = await fetch('/game/assets/manifest.json');
   if (!res.ok) throw new Error(`manifest load failed: ${res.status}`);
   return res.json() as Promise<Manifest>;

@@ -1,6 +1,6 @@
 /* Canvas renderer: stage, fighters, VFX, HUD, kernel ticker. */
 import { Engine } from './engine';
-import { Fighter, FLOOR_Y, MAX_DRIVE, MAX_HP, VIEW_H, VIEW_W, CHAR_SCALE } from './types';
+import { Fighter, FighterId, FLOOR_Y, MAX_DRIVE, MAX_HP, VIEW_H, VIEW_W, CHAR_SCALE } from './types';
 import { CHAR_INFO } from './moves';
 import { Assets } from './assets';
 import { AIStatus } from './ai';
@@ -20,6 +20,11 @@ export class Renderer {
   private ctx: CanvasRenderingContext2D;
   private assets: Assets;
   fx: FxItem[] = [];
+  /* cached per-context gradient: allocated once, not per frame */
+  private vignette: CanvasGradient | null = null;
+  /* announce text pre-rendered offscreen (stroke+shadow is expensive per frame) */
+  private announceCanvas: HTMLCanvasElement | null = null;
+  private announceText: string | null = null;
 
   constructor(ctx: CanvasRenderingContext2D, assets: Assets) {
     this.ctx = ctx;
@@ -52,22 +57,28 @@ export class Renderer {
 
   draw(e: Engine, aiStatus: AIStatus | null, stage: string): void {
     const ctx = this.ctx;
-    ctx.save();
-    ctx.clearRect(0, 0, VIEW_W, VIEW_H);
 
-    // stage (with shake)
+    // stage (with shake). Clear only when the stage will not cover the
+    // whole frame (shake exposes edges / no stage image) - when it does
+    // cover, the opaque drawImage replaces every pixel and clearRect is
+    // pure overhead.
+    const stageImg = this.assets.stages.get(stage);
+    if (!stageImg || e.shake > 0) ctx.clearRect(0, 0, VIEW_W, VIEW_H);
+
+    ctx.save();
     const sh = e.shake;
     if (sh > 0) {
       ctx.translate((Math.random() - 0.5) * sh * 2, (Math.random() - 0.5) * sh * 1.2);
     }
-    const stageImg = this.assets.stages.get(stage);
     if (stageImg) ctx.drawImage(stageImg, 0, 0, VIEW_W, VIEW_H);
 
     this.drawShadow(e.fighters[0]);
     this.drawShadow(e.fighters[1]);
 
     // draw the fighter further from camera first (simple painter's order by y)
-    const order = [...e.fighters].sort((a, b) => a.y - b.y);
+    const order = e.fighters[0].y <= e.fighters[1].y
+      ? e.fighters
+      : [e.fighters[1], e.fighters[0]];
     for (const f of order) this.drawFighter(f, e);
 
     this.drawFx();
@@ -82,9 +93,24 @@ export class Renderer {
 
   /* ---------------- fighters ---------------- */
 
+  /* static pose per state; animated states are handled in poseFor */
+  private static readonly STATE_POSES: Record<string, { pose: string; alpha: number; dx: number }> = {
+    idle: { pose: 'idle', alpha: 1, dx: 0 },
+    intro: { pose: 'idle', alpha: 1, dx: 0 },
+    dash: { pose: 'dash', alpha: 1, dx: 0 },
+    backdash: { pose: 'walk_b', alpha: 1, dx: 0 },
+    rush: { pose: 'dash', alpha: 1, dx: 0 },
+    parry: { pose: 'sig_charge', alpha: 1, dx: 0 },
+    stagger: { pose: 'hit_high', alpha: 1, dx: 0 },
+    thrown: { pose: 'hit_body', alpha: 1, dx: 0 },
+    knockdown: { pose: 'knockdown', alpha: 1, dx: 0 },
+    ko: { pose: 'knockdown', alpha: 1, dx: 0 },
+    wakeup: { pose: 'crouch', alpha: 1, dx: 0 },
+    win: { pose: 'sig_fire', alpha: 1, dx: 0 },
+  };
+
   private poseFor(f: Fighter): { pose: string; alpha: number; dx: number } {
     const s = f.state;
-    if (s === 'idle' || s === 'intro') return { pose: 'idle', alpha: 1, dx: 0 };
     if (s === 'walk') {
       const alt = Math.floor(f.animT / 11) % 2 === 0;
       return { pose: alt ? 'walk_f' : 'walk_b', alpha: 1, dx: 0 };
@@ -94,10 +120,12 @@ export class Renderer {
       if (!f.airborne) return { pose: 'crouch', alpha: 1, dx: 0 };
       return { pose: f.vy < 0 ? 'jump_up' : 'jump_down', alpha: 1, dx: 0 };
     }
-    if (s === 'dash') return { pose: 'dash', alpha: 1, dx: 0 };
-    if (s === 'backdash') return { pose: 'walk_b', alpha: 1, dx: 0 };
-    if (s === 'rush') return { pose: 'dash', alpha: 1, dx: 0 };
-    if (s === 'parry') return { pose: 'sig_charge', alpha: 1, dx: 0 };
+    if (s === 'blockstun') {
+      return { pose: f.crouch ? 'crouch_guard' : 'blockstun', alpha: 1, dx: 0 };
+    }
+    if (s === 'hitstun') {
+      return { pose: f.lastStunHigh ? 'hit_high' : 'hit_body', alpha: 1, dx: 0 };
+    }
     if (s === 'attack' && f.move) {
       const m = f.move;
       if (f.moveFrame <= m.startup) {
@@ -105,27 +133,12 @@ export class Renderer {
       }
       return { pose: m.pose, alpha: f.moveFrame > m.startup + m.active ? 0.94 : 1, dx: 0 };
     }
-    if (s === 'blockstun') {
-      return { pose: f.crouch ? 'crouch_guard' : 'blockstun', alpha: 1, dx: 0 };
-    }
-    if (s === 'hitstun') {
-      return { pose: f.lastStunHigh ? 'hit_high' : 'hit_body', alpha: 1, dx: 0 };
-    }
-    if (s === 'stagger') return { pose: 'hit_high', alpha: 1, dx: 0 };
-    if (s === 'thrown') return { pose: 'hit_body', alpha: 1, dx: 0 };
-    if (s === 'knockdown' || s === 'ko') return { pose: 'knockdown', alpha: 1, dx: 0 };
-    if (s === 'wakeup') return { pose: 'crouch', alpha: 1, dx: 0 };
-    if (s === 'win') return { pose: 'sig_fire', alpha: 1, dx: 0 };
-    return { pose: 'idle', alpha: 1, dx: 0 };
+    return Renderer.STATE_POSES[s] ?? { pose: 'idle', alpha: 1, dx: 0 };
   }
 
   private drawFighter(f: Fighter, e: Engine): void {
-    const ctx = this.ctx;
     const { pose, alpha, dx } = this.poseFor(f);
-    // pose fallback: some chars lack variants (e.g. vx9 has no crouch_guard)
-    const img = this.assets.poses.get(`${f.id}_${pose}`) ??
-      (pose === 'crouch_guard' ? this.assets.poses.get(`${f.id}_crouch`) : undefined) ??
-      this.assets.poses.get(`${f.id}_idle`);
+    const img = this.poseImage(f.id, pose);
     if (!img) return;
     const usedPose = pose === 'crouch_guard' && !this.assets.poses.get(`${f.id}_${pose}`)
       ? 'crouch' : pose;
@@ -133,11 +146,27 @@ export class Renderer {
     // (kaito_B_jab) so a raw id lookup would always miss and fall back to 340
     const entry = this.assets.poseIndex.get(`${f.id}_${usedPose}`);
     const drawH = entry?.draw_h ?? 340;
+    const feetY = FLOOR_Y + f.y;
+    this.drawFighterSprite(f, img, alpha, dx, drawH, feetY);
+    this.drawRushAura(f, drawH, feetY);
+    this.drawGuardShield(f, feetY);
+    this.drawWakeupShimmer(f, drawH, feetY);
+    void e;
+  }
+
+  /** pose image with the documented fallback chain for missing variants */
+  private poseImage(id: FighterId, pose: string): HTMLImageElement | null {
+    return this.assets.poses.get(`${id}_${pose}`) ??
+      (pose === 'crouch_guard' ? this.assets.poses.get(`${id}_crouch`) : undefined) ??
+      this.assets.poses.get(`${id}_idle`) ?? null;
+  }
+
+  private drawFighterSprite(f: Fighter, img: HTMLImageElement, alpha: number,
+    dx: number, drawH: number, feetY: number): void {
+    const ctx = this.ctx;
     const scale = drawH / img.height;
     const w = img.width * scale;
     const h = img.height * scale;
-
-    const feetY = FLOOR_Y + f.y;
     const bob = (f.state === 'idle' || f.state === 'intro')
       ? Math.sin(f.animT / 16) * 4 : 0;
 
@@ -155,44 +184,46 @@ export class Renderer {
       ctx.globalCompositeOperation = 'source-over';
     }
     ctx.restore();
+  }
 
-    // drive-rush aura
-    if (f.state === 'rush' || (f.rushBuff > 30 && f.state === 'attack')) {
-      const aura = this.assets.vfx.get(f.id === 'kaito' ? 'aura_kaito' : 'aura_vx9');
-      if (aura) {
-        ctx.save();
-        ctx.globalCompositeOperation = 'lighter';
-        ctx.globalAlpha = 0.75;
-        const ah = drawH * 1.15;
-        const aw = ah * (aura.width / aura.height);
-        ctx.drawImage(aura, f.x - aw / 2, feetY - ah + 10, aw, ah);
-        ctx.restore();
-      }
-    }
+  private drawRushAura(f: Fighter, drawH: number, feetY: number): void {
+    if (!(f.state === 'rush' || (f.rushBuff > 30 && f.state === 'attack'))) return;
+    const aura = this.assets.vfx.get(f.id === 'kaito' ? 'aura_kaito' : 'aura_vx9');
+    if (!aura) return;
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = 0.75;
+    const ah = drawH * 1.15;
+    const aw = ah * (aura.width / aura.height);
+    ctx.drawImage(aura, f.x - aw / 2, feetY - ah + 10, aw, ah);
+    ctx.restore();
+  }
 
+  private drawGuardShield(f: Fighter, feetY: number): void {
+    if (f.blockFlash <= 0) return;
+    const ctx = this.ctx;
     // guard shield flash (arc scales with the character's frame size)
-    if (f.blockFlash > 0) {
-      const gsc = CHAR_SCALE[f.id];
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      ctx.strokeStyle = f.hitFlash > 0 ? 'rgba(255,255,255,0.9)' : 'rgba(80,200,255,0.9)';
-      ctx.lineWidth = 7;
-      ctx.beginPath();
-      ctx.arc(f.x + f.facing * 46 * gsc, feetY - (f.crouch ? 90 : 160) * gsc,
-        78 * gsc, -1.1, 1.1);
-      ctx.stroke();
-      ctx.restore();
-    }
+    const gsc = CHAR_SCALE[f.id];
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.strokeStyle = f.hitFlash > 0 ? 'rgba(255,255,255,0.9)' : 'rgba(80,200,255,0.9)';
+    ctx.lineWidth = 7;
+    ctx.beginPath();
+    ctx.arc(f.x + f.facing * 46 * gsc, feetY - (f.crouch ? 90 : 160) * gsc,
+      78 * gsc, -1.1, 1.1);
+    ctx.stroke();
+    ctx.restore();
+  }
 
-    // wakeup invuln shimmer
-    if (f.state === 'wakeup') {
-      ctx.save();
-      ctx.globalAlpha = 0.5;
-      ctx.fillStyle = '#7ee8ff';
-      ctx.fillRect(f.x - 40, feetY - drawH - 12, 80, 5);
-      ctx.restore();
-    }
-    void e;
+  private drawWakeupShimmer(f: Fighter, drawH: number, feetY: number): void {
+    if (f.state !== 'wakeup') return;
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.globalAlpha = 0.5;
+    ctx.fillStyle = '#7ee8ff';
+    ctx.fillRect(f.x - 40, feetY - drawH - 12, 80, 5);
+    ctx.restore();
   }
 
   private drawShadow(f: Fighter): void {
@@ -212,58 +243,64 @@ export class Renderer {
 
   private drawFx(): void {
     const ctx = this.ctx;
-    for (const it of this.fx) {
+    // in-place compaction: no per-frame filter() allocation
+    let write = 0;
+    for (let i = 0; i < this.fx.length; i++) {
+      const it = this.fx[i];
       it.t++;
       it.x += it.vx;
       it.y += it.vy;
       const p = it.t / it.dur;
-      const alpha = Math.max(0, 1 - p);
-      ctx.save();
-      if (it.kind === 'counter' || it.kind === 'tech') {
-        ctx.globalAlpha = alpha;
-        ctx.font = 'italic 900 44px Arial, sans-serif';
-        ctx.textAlign = 'center';
-        ctx.lineWidth = 6;
-        ctx.strokeStyle = 'rgba(0,0,0,0.8)';
-        ctx.fillStyle = it.color ?? '#ffd34d';
-        const pop = 1 + Math.max(0, 0.3 - p) * 1.4;
-        ctx.translate(it.x, it.y - p * 40);
-        ctx.scale(pop, pop);
-        ctx.strokeText(it.text ?? '', 0, 0);
-        ctx.fillText(it.text ?? '', 0, 0);
-        ctx.restore();
-        continue;
-      }
-      if (it.img) {
-        const img = this.assets.vfx.get(it.img);
-        if (img) {
-          ctx.globalCompositeOperation = 'lighter';
+      if (it.t < it.dur) {
+        const alpha = Math.max(0, 1 - p);
+        ctx.save();
+        if (it.kind === 'counter' || it.kind === 'tech') {
           ctx.globalAlpha = alpha;
-          const w = img.width * it.scale * (0.7 + 0.3 * Math.min(1, p * 3));
-          const h = img.height * it.scale * (0.7 + 0.3 * Math.min(1, p * 3));
-          ctx.drawImage(img, it.x - w / 2, it.y - h / 2, w, h);
+          ctx.font = 'italic 900 44px Arial, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.lineWidth = 6;
+          ctx.strokeStyle = 'rgba(0,0,0,0.8)';
+          ctx.fillStyle = it.color ?? '#ffd34d';
+          const pop = 1 + Math.max(0, 0.3 - p) * 1.4;
+          ctx.translate(it.x, it.y - p * 40);
+          ctx.scale(pop, pop);
+          ctx.strokeText(it.text ?? '', 0, 0);
+          ctx.fillText(it.text ?? '', 0, 0);
+        } else if (it.img) {
+          const img = this.assets.vfx.get(it.img);
+          if (img) {
+            ctx.globalCompositeOperation = 'lighter';
+            ctx.globalAlpha = alpha;
+            const w = img.width * it.scale * (0.7 + 0.3 * Math.min(1, p * 3));
+            const h = img.height * it.scale * (0.7 + 0.3 * Math.min(1, p * 3));
+            ctx.drawImage(img, it.x - w / 2, it.y - h / 2, w, h);
+          }
+        } else if (it.kind === 'guard') {
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.globalAlpha = alpha * 0.9;
+          ctx.strokeStyle = '#7ee8ff';
+          ctx.lineWidth = 6;
+          ctx.beginPath();
+          ctx.arc(it.x, it.y, 60 + p * 30, 0, Math.PI * 2);
+          ctx.stroke();
         }
-      } else if (it.kind === 'guard') {
-        ctx.globalCompositeOperation = 'lighter';
-        ctx.globalAlpha = alpha * 0.9;
-        ctx.strokeStyle = '#7ee8ff';
-        ctx.lineWidth = 6;
-        ctx.beginPath();
-        ctx.arc(it.x, it.y, 60 + p * 30, 0, Math.PI * 2);
-        ctx.stroke();
+        ctx.restore();
+        this.fx[write++] = it;
       }
-      ctx.restore();
     }
-    this.fx = this.fx.filter((it) => it.t < it.dur);
+    this.fx.length = write;
   }
 
   private drawVignette(): void {
     const ctx = this.ctx;
-    const g = ctx.createRadialGradient(VIEW_W / 2, VIEW_H / 2, VIEW_H * 0.55,
-      VIEW_W / 2, VIEW_H / 2, VIEW_H * 1.05);
-    g.addColorStop(0, 'rgba(0,0,0,0)');
-    g.addColorStop(1, 'rgba(0,0,10,0.42)');
-    ctx.fillStyle = g;
+    if (!this.vignette) {
+      const g = ctx.createRadialGradient(VIEW_W / 2, VIEW_H / 2, VIEW_H * 0.55,
+        VIEW_W / 2, VIEW_H / 2, VIEW_H * 1.05);
+      g.addColorStop(0, 'rgba(0,0,0,0)');
+      g.addColorStop(1, 'rgba(0,0,10,0.42)');
+      this.vignette = g;
+    }
+    ctx.fillStyle = this.vignette;
     ctx.fillRect(0, 0, VIEW_W, VIEW_H);
   }
 
@@ -275,82 +312,93 @@ export class Renderer {
     const barH = 92;
     const y = 34;
 
-    // portraits
-    const pk = this.assets.ui.get('portrait_kaito');
-    const pv = this.assets.ui.get('portrait_vx9');
+    // portraits (follow the selected fighters)
+    const [f1, f2] = e.fighters;
+    const pk = this.assets.ui.get(`portrait_${f1.id}`);
+    const pv = this.assets.ui.get(`portrait_${f2.id}`);
     if (pk) ctx.drawImage(pk, 44, y - 8, 150, 143);
     if (pv) ctx.drawImage(pv, VIEW_W - 194, y - 8, 150, 143);
 
-    const drawBar = (x: number, hpFrac: number, trailFrac: number, mirror: boolean) => {
-      const fh = this.assets.ui.get('health_frame');
-      if (fh) {
-        ctx.save();
-        if (mirror) {
-          ctx.translate(x + barW, 0);
-          ctx.scale(-1, 1);
-          ctx.drawImage(fh, 0, y, barW, barH);
-        } else {
-          ctx.drawImage(fh, x, y, barW, barH);
-        }
-        ctx.restore();
-      }
-      const innerX = x + 34;
-      const innerY = y + 22;
-      const innerW = barW - 78;
-      const innerH = barH - 44;
-      // trail (white/yellow)
-      const trailW = innerW * trailFrac;
-      ctx.fillStyle = 'rgba(255, 210, 90, 0.85)';
-      if (mirror) ctx.fillRect(innerX + innerW - trailW, innerY, trailW, innerH);
-      else ctx.fillRect(innerX, innerY, trailW, innerH);
-      // current hp
-      const hpW = innerW * hpFrac;
-      const grad = ctx.createLinearGradient(innerX, innerY, innerX, innerY + innerH);
-      if (!mirror) {
-        grad.addColorStop(0, '#ffd23c');
-        grad.addColorStop(0.5, '#ff8a2a');
-        grad.addColorStop(1, '#e8452c');
-      } else {
-        grad.addColorStop(0, '#37e6ff');
-        grad.addColorStop(0.5, '#2fa8ff');
-        grad.addColorStop(1, '#1f6dff');
-      }
-      ctx.fillStyle = grad;
-      if (mirror) ctx.fillRect(innerX + innerW - hpW, innerY, hpW, innerH);
-      else ctx.fillRect(innerX, innerY, hpW, innerH);
-    };
-
     // trails stored per fighter via hpTrail map handled by game
-    const [p1, p2] = e.fighters;
-    drawBar(206, p1.hp / MAX_HP, this.trails[0], false);
-    drawBar(VIEW_W - 206 - barW, p2.hp / MAX_HP, this.trails[1], true);
+    this.drawHealthBar(206, f1.hp / MAX_HP, this.trails[0], false, barW, barH, y);
+    this.drawHealthBar(VIEW_W - 206 - barW, f2.hp / MAX_HP, this.trails[1], true, barW, barH, y);
 
-    // names + round pips
+    // names + round pips (names follow the selected fighters)
     ctx.font = '900 26px Arial, sans-serif';
     ctx.fillStyle = '#ffffff';
     ctx.textAlign = 'left';
-    ctx.fillText('KAITO REN', 210, y + barH + 30);
+    ctx.fillText(CHAR_INFO[f1.id].name, 210, y + barH + 30);
     ctx.textAlign = 'right';
-    ctx.fillText('VX-9 ARBITER', VIEW_W - 210, y + barH + 30);
+    ctx.fillText(CHAR_INFO[f2.id].name, VIEW_W - 210, y + barH + 30);
 
     for (let i = 0; i < 2; i++) {
-      this.drawPip(430 + i * 40, y + barH + 22, p1.wins > i);
-      this.drawPip(VIEW_W - 430 - i * 40, y + barH + 22, p2.wins > i);
+      this.drawPip(430 + i * 40, y + barH + 22, f1.wins > i);
+      this.drawPip(VIEW_W - 430 - i * 40, y + barH + 22, f2.wins > i);
     }
 
     // drive gauges
-    this.drawDrive(210, y + barH + 44, p1.drive / MAX_DRIVE, '#ffb02a');
-    this.drawDrive(VIEW_W - 210 - 300, y + barH + 44, p2.drive / MAX_DRIVE, '#37e6ff');
+    this.drawDrive(210, y + barH + 44, f1.drive / MAX_DRIVE, '#ffb02a');
+    this.drawDrive(VIEW_W - 210 - 300, y + barH + 44, f2.drive / MAX_DRIVE, '#37e6ff');
 
+    this.drawTimer(e.timer);
+    this.drawCombos(f1, f2);
+  }
+
+  /** framed health bar: white trail behind the current-hp gradient */
+  private drawHealthBar(x: number, hpFrac: number, trailFrac: number,
+    mirror: boolean, barW: number, barH: number, y: number): void {
+    const ctx = this.ctx;
+    const fh = this.assets.ui.get('health_frame');
+    if (fh) {
+      ctx.save();
+      if (mirror) {
+        ctx.translate(x + barW, 0);
+        ctx.scale(-1, 1);
+        ctx.drawImage(fh, 0, y, barW, barH);
+      } else {
+        ctx.drawImage(fh, x, y, barW, barH);
+      }
+      ctx.restore();
+    }
+    const innerX = x + 34;
+    const innerY = y + 22;
+    const innerW = barW - 78;
+    const innerH = barH - 44;
+    // trail (white/yellow)
+    const trailW = innerW * trailFrac;
+    ctx.fillStyle = 'rgba(255, 210, 90, 0.85)';
+    if (mirror) ctx.fillRect(innerX + innerW - trailW, innerY, trailW, innerH);
+    else ctx.fillRect(innerX, innerY, trailW, innerH);
+    // current hp
+    const hpW = innerW * hpFrac;
+    const grad = ctx.createLinearGradient(innerX, innerY, innerX, innerY + innerH);
+    if (!mirror) {
+      grad.addColorStop(0, '#ffd23c');
+      grad.addColorStop(0.5, '#ff8a2a');
+      grad.addColorStop(1, '#e8452c');
+    } else {
+      grad.addColorStop(0, '#37e6ff');
+      grad.addColorStop(0.5, '#2fa8ff');
+      grad.addColorStop(1, '#1f6dff');
+    }
+    ctx.fillStyle = grad;
+    if (mirror) ctx.fillRect(innerX + innerW - hpW, innerY, hpW, innerH);
+    else ctx.fillRect(innerX, innerY, hpW, innerH);
+  }
+
+  private drawTimer(timer: number): void {
+    const ctx = this.ctx;
     // timer disc
     const td = this.assets.ui.get('timer_disc');
     if (td) ctx.drawImage(td, VIEW_W / 2 - 95, 24, 190, 156);
-    const secs = Math.ceil(e.timer / 60);
+    const secs = Math.ceil(timer / 60);
     ctx.font = '900 64px Arial, sans-serif';
     ctx.textAlign = 'center';
     ctx.fillStyle = secs <= 10 ? '#ff5040' : '#ffffff';
     ctx.fillText(String(secs), VIEW_W / 2, 122);
+  }
 
+  private drawCombos(p1: Fighter, p2: Fighter): void {
     // combo counters
     if (p2.comboHits >= 2) {
       this.comboText(VIEW_W - 320, 300, p2.comboHits, '#37e6ff');
@@ -454,18 +502,38 @@ export class Renderer {
     }
     if (!text) return;
     const pop = t > 80 ? 1 + (t - 80) * 0.012 : 1;
+    // The stroke+shadow pass is one of the slowest Canvas2D ops; pre-render
+    // the text once per announce text on an offscreen canvas, then blit it
+    // with the dynamic pop scale every frame.
+    if (this.announceText !== text || !this.announceCanvas) {
+      const c = this.announceCanvas ?? document.createElement('canvas');
+      c.width = 1000;
+      c.height = 260;
+      const g = c.getContext('2d');
+      if (g) {
+        g.clearRect(0, 0, c.width, c.height);
+        g.save();
+        g.translate(c.width / 2, c.height / 2);
+        g.font = 'italic 900 110px Arial, sans-serif';
+        g.textAlign = 'center';
+        g.lineWidth = 14;
+        g.strokeStyle = 'rgba(6,8,20,0.9)';
+        g.shadowColor = text === 'FIGHT' || text === 'K.O.' ? '#ff5040' : '#37e6ff';
+        g.shadowBlur = 30;
+        g.fillStyle = '#ffffff';
+        g.strokeText(text, 0, 0);
+        g.fillText(text, 0, 0);
+        g.restore();
+      }
+      this.announceCanvas = c;
+      this.announceText = text;
+    }
+    if (!this.announceCanvas) return;
     ctx.save();
     ctx.translate(VIEW_W / 2, VIEW_H / 2 - 120);
     ctx.scale(pop, pop);
-    ctx.font = 'italic 900 110px Arial, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.lineWidth = 14;
-    ctx.strokeStyle = 'rgba(6,8,20,0.9)';
-    ctx.shadowColor = text === 'FIGHT' || text === 'K.O.' ? '#ff5040' : '#37e6ff';
-    ctx.shadowBlur = 30;
-    ctx.fillStyle = '#ffffff';
-    ctx.strokeText(text, 0, 0);
-    ctx.fillText(text, 0, 0);
+    ctx.drawImage(this.announceCanvas, -this.announceCanvas.width / 2,
+      -this.announceCanvas.height / 2);
     ctx.restore();
   }
 }
