@@ -106,13 +106,13 @@ The experience brain is a faithful host-side port of the kernel's learning modul
 ```mermaid
 flowchart LR
     T["trainer.ts<br/>100 self-play matches<br/>headless engine, no rendering"] --> B["brain.ts<br/>experience entries<br/>+ choice bonuses"]
-    B --> E["train_eval.ts<br/>50-match evaluation<br/>before vs after"]
-    E --> X["export_brain_seed.ts"]
+    B --> E["trainer.evaluate()<br/>50-match A/B evaluation<br/>before vs after"]
+    E --> X["brain save()<br/>seed export"]
     X --> S["public/game/brain-seed.json<br/>shipped with the game"]
     S --> L["browser loads the seed<br/>keeps learning in localStorage"]
 ```
 
-The shipped brain was trained by making the AI fight **itself for 100 matches** — the trainee against a rotating gauntlet of persona/difficulty opponents — using the deterministic engine in headless mode (no rendering, ~8 s wall time). The brain gained **35 experience entries** over **16,974 visits**.
+The shipped brain was trained by making the AI fight **itself for 100 matches** — the trainee against a rotating gauntlet of persona/difficulty opponents — using the deterministic engine in headless mode (no rendering, ~8 s wall time). The brain gained **35 experience entries** over **15,797 visits**.
 
 ### Did it work?
 
@@ -190,7 +190,7 @@ VX-9 is a heavier combat frame — **10% larger than Kaito** (`CHAR_SCALE` in `s
 ```mermaid
 flowchart TB
     subgraph UI["Next.js 16 app - React 19"]
-        PAGE["page.tsx<br/>boot / menu / setup / fight screens"]
+        PAGE["page.tsx + screens/*<br/>boot / title / setup / fight"]
         HUD["HUD + kernel trace panel - F1"]
     end
     subgraph CORE["Deterministic game core - 60 fps"]
@@ -224,7 +224,7 @@ The engine is **deterministic and rendering-free** — the same code that runs t
 
 | Module | Role |
 |---|---|
-| `src/app/page.tsx` | Screens (boot → menu → setup → fight), HUD overlays, training console |
+| `src/app/page.tsx` | Composition root: shared state + screen routing (boot → title → setup → fight) |
 | `src/game/engine.ts` | Movement, collisions, frame-data resolution, drive, throws, guard |
 | `src/game/game.ts` | Match flow: rounds, KO, timer, win screen, input routing |
 | `src/game/ai.ts` | ArbiterAI: profile → describe → decide → execute pipeline |
@@ -264,7 +264,7 @@ The Playwright suite drives the real game in a real browser — no mocks:
 | `e2e/gameplay.spec.ts` | Boot → menu → fight flow, round/KO/match resolution, all six attack buttons, throw, drive impact, guard, pause |
 | `e2e/brain-training.spec.ts` | Live 100-match training in the browser, brain persistence to `localStorage` |
 | `e2e/size-consistency.spec.ts` | VX-9 renders and collides at exactly 1.10× Kaito's scale across poses |
-| `e2e/stress.spec.ts` | 60 fps budget, kernel latency, 10-minute soak, heap stability |
+| `e2e/stress.spec.ts` | 60 fps budget, kernel latency (300 decisions, p95 < 10 ms), 60 s chaos soak, heap stability, pause/resume cycling |
 
 ```bash
 bun run dev        # terminal 1 - the suite reuses the dev server on :3000
@@ -276,32 +276,27 @@ bunx playwright test   # terminal 2
 ```
 arbiter-dojo/
 ├── src/
-│   ├── app/                  # Next.js app: page.tsx, layout, api route
-│   ├── game/                 # the game: engine, ai, brain, trainer, render...
-│   ├── components/ui/        # shadcn/ui primitives
-│   └── lib/
+│   ├── app/                  # Next.js app: page.tsx, hooks.ts, screens/, layout
+│   └── game/                 # the game: engine, ai, brain, trainer, render...
 ├── public/
 │   ├── game/
-│   │   ├── assets/           # 42 poses, stages, VFX, UI art, manifest.json
+│   │   ├── assets/           # 45 poses, stages, VFX, UI art (WebP), manifest.json
 │   │   └── brain-seed.json   # the shipped trained brain
 │   └── kernel/               # OmniDecide v2.0.0 WASM kernel + shims
 ├── e2e/                      # Playwright suites
-├── scripts/                  # training, capture, calibration tooling
-├── docs/screenshots/         # README screenshots
-└── prisma/                   # schema for the (optional) api route
+├── scripts/                  # asset + report tooling
+└── docs/screenshots/         # README screenshots
 ```
 
 ## Tooling scripts
 
 | Script | What it does |
 |---|---|
-| `scripts/train_eval.ts` | Headless 100-match self-play training + before/after evaluation |
-| `scripts/export_brain_seed.ts` | Exports the trained brain to `public/game/brain-seed.json` |
-| `scripts/capture_fight.ts` | Playwright capture of live fight screenshots |
-| `scripts/capture_menu.ts` | Playwright capture of the title screen and training console |
-| `scripts/prep_doc_shots.py` | Resizes/optimizes captures into `docs/screenshots/` |
-| `scripts/apply_calibration.py` | Applies sprite calibration to the asset manifest |
-| `scripts/scale_vx9_manifest.py` | Applies the 1.10× size factor to all VX-9 poses |
+| `scripts/omnicheck-scan.sh` | OmniCheck static-analysis scan with tsconfig alias resolution |
+| `scripts/convert-webp.mjs` | One-shot asset WebP conversion (lossless PNG, PSNR-guarded JPEG) |
+| `scripts/optimize-images.mjs` | Lossless PNG recompression / PSNR-guarded JPEG re-encode |
+| `scripts/visual_check.mjs` | Playwright screenshot capture of the three screens |
+| `scripts/rebuild-zip.py` | Rebuilds the release zip from the live tree |
 
 ---
 
