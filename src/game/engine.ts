@@ -1,13 +1,16 @@
 /* Fight engine: deterministic 60fps simulation. No randomness in combat math. */
 import {
-  Cmd, Fighter, FighterId, GameEvent, MoveDef, Phase, Who,
+  Cmd, Fighter, FighterId, FState, GameEvent, MoveDef, Phase, Who,
   emptyCmd, BODY_HALF, FLOOR_Y, GRAV, JUMP_VY, MAX_DRIVE, MAX_HP,
   ROUND_SECONDS, START_X, WALK_B, WALK_F, WALL_L, WALL_R,
   CHAR_SCALE, STAND_TOP, CROUCH_TOP, AIR_TOP, AIR_BOT,
 } from './types';
-import { MOVES, pickGroundMove, pickAirMove, comboScale } from './moves';
+import { MOVES, CHAR_INFO, pickGroundMove, pickAirMove, comboScale } from './moves';
 
 const GROUND_STATES = new Set(['idle', 'walk', 'crouch']);
+/** states from which a defender cannot block (kept off the hot path) */
+const UNBLOCKABLE_STATES: string[] = ['attack', 'hitstun', 'knockdown', 'wakeup', 'stagger', 'thrown', 'ko'];
+const edge = (btn: boolean, prevBtn: boolean): boolean => btn && !prevBtn;
 const DASH_F = 20;
 const DASH_F_SPEED = 12;
 const DASH_B = 16;
@@ -33,7 +36,7 @@ export interface Snapshot {
   selfWallBehind: boolean;
 }
 
-export interface FighterView {
+interface FighterView {
   x: number; y: number; facing: 1 | -1;
   hp: number; drive: number; wins: number;
   state: string; stateT: number;
@@ -72,8 +75,12 @@ export class Engine {
   private tapDir: [number, number] = [0, 0];
   private lastTechTry: number[] = [-99, -99];
 
-  constructor(roundsToWin = 2) {
-    this.fighters = [mkFighter('kaito', START_X[0], 1), mkFighter('vx9', START_X[1], -1)];
+  constructor(roundsToWin = 2, playerChar: FighterId = 'kaito') {
+    /* Player always owns index 0 (left, facing right); the AI takes the
+     * other character. Poses, moves and collision bands are defined per
+     * character id, so a swap is a pure identity change. */
+    const aiChar: FighterId = playerChar === 'kaito' ? 'vx9' : 'kaito';
+    this.fighters = [mkFighter(playerChar, START_X[0], 1), mkFighter(aiChar, START_X[1], -1)];
     this.roundsToWin = roundsToWin;
   }
 
@@ -176,37 +183,11 @@ export class Engine {
     }
 
     switch (this.phase) {
-      case 'intro':
-        this.phaseT--;
-        for (const f of this.fighters) f.animT++;
-        if (this.phaseT <= 0) {
-          this.phase = 'fight';
-          for (const f of this.fighters) { f.state = 'idle'; }
-          this.announce = { text: 'FIGHT', t: 60 };
-        }
-        return;
-      case 'ko':
-        this.phaseT--;
-        this.stepFighters(cmds, true);
-        for (const f of this.fighters) f.animT++;
-        if (this.phaseT <= 0) this.endRound();
-        return;
-      case 'roundend':
-        this.phaseT--;
-        for (const f of this.fighters) f.animT++;
-        if (this.phaseT <= 0) {
-          if (this.matchWinner !== null) {
-            this.phase = 'matchend';
-          } else {
-            this.round++;
-            this.resetRound();
-          }
-        }
-        return;
-      case 'matchend':
-        return;
-      case 'fight':
-        break;
+      case 'intro': this.tickIntro(); return;
+      case 'ko': this.tickKO(cmds); return;
+      case 'roundend': this.tickRoundEnd(); return;
+      case 'matchend': return;
+      case 'fight': break;
     }
 
     // normal fight frame
@@ -214,6 +195,36 @@ export class Engine {
     for (const f of this.fighters) f.animT++;
     this.separateBodies();
     this.checkTime();
+  }
+
+  private tickIntro(): void {
+    this.phaseT--;
+    for (const f of this.fighters) f.animT++;
+    if (this.phaseT <= 0) {
+      this.phase = 'fight';
+      for (const f of this.fighters) { f.state = 'idle'; }
+      this.announce = { text: 'FIGHT', t: 60 };
+    }
+  }
+
+  private tickKO(cmds: [Cmd, Cmd]): void {
+    this.phaseT--;
+    this.stepFighters(cmds, true);
+    for (const f of this.fighters) f.animT++;
+    if (this.phaseT <= 0) this.endRound();
+  }
+
+  private tickRoundEnd(): void {
+    this.phaseT--;
+    for (const f of this.fighters) f.animT++;
+    if (this.phaseT <= 0) {
+      if (this.matchWinner !== null) {
+        this.phase = 'matchend';
+      } else {
+        this.round++;
+        this.resetRound();
+      }
+    }
   }
 
   /* ---------- internal steps ---------- */
@@ -231,14 +242,33 @@ export class Engine {
     void p; void ai;
   }
 
+  /** per-state simulation handlers, dispatched from stepOne */
+  private readonly stateStep: Record<FState, (w: Who, c: Cmd, pc: Cmd) => void> = {
+    idle: (w, c, pc) => this.stepGround(w, c, pc),
+    walk: (w, c, pc) => this.stepGround(w, c, pc),
+    crouch: (w, c, pc) => this.stepGround(w, c, pc),
+    jump: (w, c, pc) => this.stepJump(w, c, pc),
+    attack: (w) => this.stepAttack(w),
+    dash: (w) => this.stepMomentum(w, DASH_F_SPEED),
+    backdash: (w) => this.stepMomentum(w, -DASH_B_SPEED),
+    rush: (w) => this.stepMomentum(w, RUSH_SPEED, true),
+    parry: (w) => this.stepParry(w),
+    hitstun: (w) => this.stepStun(w),
+    stagger: (w) => this.stepStun(w),
+    blockstun: (w, c) => this.stepBlockstun(w, c),
+    knockdown: (w) => this.stepKnockdown(w),
+    wakeup: (w) => this.stepWakeup(w),
+    thrown: (w) => this.stepThrown(w),
+    ko: (w) => this.applyGravity(this.fighters[w]),
+    win: () => {},
+    intro: () => {},
+  };
+
   private stepOne(w: Who, c: Cmd, pc: Cmd, frozen: boolean): void {
     const f = this.fighters[w];
-    const o = this.fighters[w === 0 ? 1 : 0];
     f.hitFlash = Math.max(0, f.hitFlash - 1);
     f.blockFlash = Math.max(0, f.blockFlash - 1);
     if (f.rushBuff > 0) f.rushBuff--;
-
-    const edge = (btn: boolean, prevBtn: boolean) => btn && !prevBtn;
 
     if (frozen) {
       // during KO slow-mo only physics of ko state
@@ -246,238 +276,256 @@ export class Engine {
       return;
     }
 
-    const dist = Math.abs(f.x - o.x);
-    const towardOp = o.x > f.x ? 1 : -1;
-    const actionable = GROUND_STATES.has(f.state);
-
-    if (actionable) {
+    // ground fighters always face the opponent
+    if (GROUND_STATES.has(f.state)) {
+      const o = this.fighters[w === 0 ? 1 : 0];
       f.facing = (o.x >= f.x ? 1 : -1) as 1 | -1;
     }
 
-    switch (f.state) {
-      case 'idle': case 'walk': case 'crouch': {
-        f.crouch = c.down;
-        const holdingBack = (f.facing === 1 && c.left) || (f.facing === -1 && c.right);
-        const holdingFwd = (f.facing === 1 && c.right) || (f.facing === -1 && c.left);
-
-        // dash detection: double tap
-        const dirTap = c.right && !pc.right ? 1 : c.left && !pc.left ? -1 : 0;
-        if (dirTap !== 0) {
-          if (this.tapDir[w] === dirTap && this.frame - this.tapT[w] <= 10 && !holdingBack) {
-            f.state = 'dash'; f.stateT = DASH_F;
-            this.events.push({ t: 'dash', who: w, back: false });
-            break;
-          }
-          this.tapDir[w] = dirTap; this.tapT[w] = this.frame;
-        }
-        if (holdingBack && !dirTap && ((f.facing === 1 && c.left && !pc.left) || (f.facing === -1 && c.right && !pc.right))) {
-          f.state = 'backdash'; f.stateT = DASH_B;
-          this.events.push({ t: 'dash', who: w, back: true });
-          break;
-        }
-
-        // jump
-        if (edge(c.up, pc.up)) {
-          f.state = 'jump'; f.stateT = PREJUMP; f.vy = 0;
-          f.airborne = false; // becomes airborne after prejump
-          break;
-        }
-        // drive actions
-        if (edge(c.rush, pc.rush) && f.drive >= 25 && holdingFwd) {
-          f.drive -= 25; f.state = 'rush'; f.stateT = RUSH_F;
-          this.events.push({ t: 'rush', who: w });
-          break;
-        }
-        if (edge(c.parry, pc.parry)) {
-          f.state = 'parry'; f.stateT = PARRY_START + PARRY_ACTIVE + PARRY_RECOVER;
-          f.moveFrame = 0;
-          break;
-        }
-        if (edge(c.impact, pc.impact) && f.drive >= 25) {
-          f.drive -= 25;
-          this.startAttack(w, MOVES.drive_impact);
-          break;
-        }
-        if (edge(c.throw, pc.throw)) {
-          if (dist <= MOVES.throw.reach + BODY_HALF * CHAR_SCALE[o.id]) {
-            this.startAttack(w, MOVES.throw);
-            this.events.push({ t: 'throw_start', who: w });
-          } else {
-            // whiffed grab
-            this.startAttack(w, MOVES.throw);
-            this.events.push({ t: 'throw_start', who: w });
-          }
-          break;
-        }
-        const moveId = pickGroundMove(c.down, holdingFwd,
-          edge(c.lp, pc.lp), edge(c.mp, pc.mp), edge(c.hp, pc.hp),
-          edge(c.lk, pc.lk), edge(c.mk, pc.mk), edge(c.hk, pc.hk));
-        if (moveId) {
-          this.startAttack(w, MOVES[moveId]);
-          break;
-        }
-
-        // movement
-        if (c.down) {
-          f.state = 'crouch';
-        } else if (c.left || c.right) {
-          const dir = c.right ? 1 : -1;
-          f.x += dir * (dir === f.facing ? WALK_F : WALK_B);
-          f.state = 'walk';
-        } else {
-          f.state = 'idle';
-        }
-        if (f.drive < MAX_DRIVE) f.drive = Math.min(MAX_DRIVE, f.drive + 0.07);
-        break;
-      }
-
-      case 'jump': {
-        if (f.stateT > 0 && !f.airborne) {
-          f.stateT--;
-          if (f.stateT === 0) {
-            f.airborne = true;
-            f.vy = JUMP_VY;
-            const dir = (c.right ? 1 : 0) - (c.left ? 1 : 0);
-            (f as Fighter & { jumpDir?: number }).jumpDir = dir;
-            this.events.push({ t: 'jump', who: w });
-          }
-          break;
-        }
-        const dir = (f as Fighter & { jumpDir?: number }).jumpDir ?? 0;
-        // air attack: any of the six buttons picks its air variant
-        if (!f.airAttackUsed) {
-          const airId = pickAirMove(
-            edge(c.lp, pc.lp), edge(c.mp, pc.mp), edge(c.hp, pc.hp),
-            edge(c.lk, pc.lk), edge(c.mk, pc.mk), edge(c.hk, pc.hk));
-          if (airId) {
-            f.airAttackUsed = true;
-            this.startAttack(w, MOVES[airId]);
-          }
-        }
-        if ((f.state as string) !== 'attack') f.state = 'jump';
-        f.x += dir * 4.9;
-        this.applyGravity(f);
-        break;
-      }
-
-      case 'attack': {
-        const m = f.move!;
-        f.moveFrame++;
-        if (f.airborne) this.applyGravity(f);
-        if (f.armor) f.armor = m.armorStart !== undefined &&
-          f.moveFrame >= m.armorStart && f.moveFrame <= m.armorEnd!;
-        else if (m.armorStart !== undefined && f.moveFrame >= m.armorStart && f.moveFrame <= m.armorEnd!) {
-          f.armor = true;
-        }
-
-        const inActive = f.moveFrame > m.startup && f.moveFrame <= m.startup + m.active;
-        if (inActive && !f.moveHit) {
-          this.tryHit(w, m);
-        }
-        const total = m.startup + m.active + m.recovery;
-        if (f.moveFrame >= total) {
-          if (!f.moveHit) this.events.push({ t: 'attack_whiff', who: w, move: m });
-          f.move = null; f.moveFrame = 0; f.armor = false;
-          f.state = f.airborne ? 'jump' : 'idle';
-        }
-        if (f.airborne && f.y >= 0 && f.vy > 0) {
-          this.land(f);
-        }
-        break;
-      }
-
-      case 'dash': {
-        f.stateT--;
-        f.x += f.facing * DASH_F_SPEED;
-        if (f.stateT <= 0) f.state = 'idle';
-        break;
-      }
-      case 'backdash': {
-        f.stateT--;
-        f.x -= f.facing * DASH_B_SPEED;
-        if (f.stateT <= 0) f.state = 'idle';
-        break;
-      }
-      case 'rush': {
-        f.stateT--;
-        f.x += f.facing * RUSH_SPEED;
-        if (f.stateT <= 0) {
-          f.state = 'idle';
-          f.rushBuff = 40;
-        }
-        break;
-      }
-      case 'parry': {
-        f.stateT--;
-        f.moveFrame++;
-        if (f.stateT <= 0) {
-          f.state = 'idle';
-          this.events.push({ t: 'parry_whiff', who: w });
-        }
-        break;
-      }
-      case 'hitstun': case 'stagger': {
-        f.stateT--;
-        if (f.airborne) {
-          this.applyGravity(f);
-          if (f.y >= 0 && f.vy > 0) {
-            this.land(f);
-            f.state = 'knockdown'; f.stateT = KD_LIE + KD_WAKE;
-            this.events.push({ t: 'knockdown', who: w });
-          }
-        } else if (f.stateT <= 0) {
-          f.state = 'idle';
-          o.comboHits = 0;
-        }
-        break;
-      }
-      case 'blockstun': {
-        f.stateT--;
-        f.crouch = c.down;
-        if (f.stateT <= 0) {
-          f.state = 'idle';
-          o.comboHits = 0;
-        }
-        break;
-      }
-      case 'knockdown': {
-        f.stateT--;
-        if (f.stateT === KD_WAKE) {
-          f.state = 'wakeup'; f.stateT = KD_WAKE;
-          this.events.push({ t: 'wakeup', who: w });
-        } else if (f.stateT <= 0) {
-          f.state = 'idle';
-          o.comboHits = 0;
-        }
-        break;
-      }
-      case 'wakeup': {
-        f.stateT--;
-        if (f.stateT <= 0) {
-          f.state = 'idle';
-          o.comboHits = 0;
-        }
-        break;
-      }
-      case 'thrown': {
-        f.stateT--;
-        f.x -= f.facing * 6;
-        if (f.stateT <= 0) {
-          f.state = 'knockdown'; f.stateT = KD_LIE + KD_WAKE;
-          this.events.push({ t: 'knockdown', who: w });
-        }
-        break;
-      }
-      case 'ko': case 'win': case 'intro': {
-        if (f.state === 'ko') this.applyGravity(f);
-        break;
-      }
-    }
+    this.stateStep[f.state](w, c, pc);
 
     // walls
     if (f.x < WALL_L) f.x = WALL_L;
     if (f.x > WALL_R) f.x = WALL_R;
-    void towardOp; void dist;
+  }
+
+  /* ---------- ground state ---------- */
+
+  private stepGround(w: Who, c: Cmd, pc: Cmd): void {
+    const f = this.fighters[w];
+    f.crouch = c.down;
+    const holdingBack = (f.facing === 1 && c.left) || (f.facing === -1 && c.right);
+    const holdingFwd = (f.facing === 1 && c.right) || (f.facing === -1 && c.left);
+
+    if (this.tryDashStart(w, c, pc, holdingBack)) return;
+    if (this.tryJumpStart(w, c, pc)) return;
+    if (this.tryDriveAction(w, c, pc, holdingFwd)) return;
+    if (this.tryThrowStart(w, c, pc)) return;
+    const moveId = pickGroundMove(c.down, holdingFwd,
+      edge(c.lp, pc.lp), edge(c.mp, pc.mp), edge(c.hp, pc.hp),
+      edge(c.lk, pc.lk), edge(c.mk, pc.mk), edge(c.hk, pc.hk));
+    if (moveId) {
+      this.startAttack(w, MOVES[moveId]);
+      return;
+    }
+    this.stepGroundMovement(w, c);
+  }
+
+  /** double-tap dash and backdash, with tap bookkeeping (must run every frame) */
+  private tryDashStart(w: Who, c: Cmd, pc: Cmd, holdingBack: boolean): boolean {
+    const f = this.fighters[w];
+    // dash detection: double tap
+    const dirTap = c.right && !pc.right ? 1 : c.left && !pc.left ? -1 : 0;
+    if (dirTap !== 0) {
+      if (this.tapDir[w] === dirTap && this.frame - this.tapT[w] <= 10 && !holdingBack) {
+        f.state = 'dash'; f.stateT = DASH_F;
+        this.events.push({ t: 'dash', who: w, back: false });
+        return true;
+      }
+      this.tapDir[w] = dirTap; this.tapT[w] = this.frame;
+    }
+    if (holdingBack && !dirTap && ((f.facing === 1 && c.left && !pc.left) || (f.facing === -1 && c.right && !pc.right))) {
+      f.state = 'backdash'; f.stateT = DASH_B;
+      this.events.push({ t: 'dash', who: w, back: true });
+      return true;
+    }
+    return false;
+  }
+
+  private tryJumpStart(w: Who, c: Cmd, pc: Cmd): boolean {
+    if (!edge(c.up, pc.up)) return false;
+    const f = this.fighters[w];
+    f.state = 'jump'; f.stateT = PREJUMP; f.vy = 0;
+    f.airborne = false; // becomes airborne after prejump
+    return true;
+  }
+
+  /** drive rush, drive parry and drive impact, checked in that order */
+  private tryDriveAction(w: Who, c: Cmd, pc: Cmd, holdingFwd: boolean): boolean {
+    const f = this.fighters[w];
+    if (edge(c.rush, pc.rush) && f.drive >= 25 && holdingFwd) {
+      f.drive -= 25; f.state = 'rush'; f.stateT = RUSH_F;
+      this.events.push({ t: 'rush', who: w });
+      return true;
+    }
+    if (edge(c.parry, pc.parry)) {
+      f.state = 'parry'; f.stateT = PARRY_START + PARRY_ACTIVE + PARRY_RECOVER;
+      f.moveFrame = 0;
+      return true;
+    }
+    if (edge(c.impact, pc.impact) && f.drive >= 25) {
+      f.drive -= 25;
+      this.startAttack(w, MOVES.drive_impact);
+      return true;
+    }
+    return false;
+  }
+
+  private tryThrowStart(w: Who, c: Cmd, pc: Cmd): boolean {
+    if (!edge(c.throw, pc.throw)) return false;
+    this.startAttack(w, MOVES.throw);
+    this.events.push({ t: 'throw_start', who: w });
+    return true;
+  }
+
+  private stepGroundMovement(w: Who, c: Cmd): void {
+    const f = this.fighters[w];
+    // movement
+    if (c.down) {
+      f.state = 'crouch';
+    } else if (c.left || c.right) {
+      const dir = c.right ? 1 : -1;
+      f.x += dir * (dir === f.facing ? WALK_F : WALK_B);
+      f.state = 'walk';
+    } else {
+      f.state = 'idle';
+    }
+    if (f.drive < MAX_DRIVE) f.drive = Math.min(MAX_DRIVE, f.drive + 0.07);
+  }
+
+  /* ---------- airborne / attack states ---------- */
+
+  private stepJump(w: Who, c: Cmd, pc: Cmd): void {
+    const f = this.fighters[w];
+    if (f.stateT > 0 && !f.airborne) {
+      f.stateT--;
+      if (f.stateT === 0) {
+        f.airborne = true;
+        f.vy = JUMP_VY;
+        const dir = (c.right ? 1 : 0) - (c.left ? 1 : 0);
+        (f as Fighter & { jumpDir?: number }).jumpDir = dir;
+        this.events.push({ t: 'jump', who: w });
+      }
+      return;
+    }
+    const dir = (f as Fighter & { jumpDir?: number }).jumpDir ?? 0;
+    // air attack: any of the six buttons picks its air variant
+    if (!f.airAttackUsed) {
+      const airId = pickAirMove(
+        edge(c.lp, pc.lp), edge(c.mp, pc.mp), edge(c.hp, pc.hp),
+        edge(c.lk, pc.lk), edge(c.mk, pc.mk), edge(c.hk, pc.hk));
+      if (airId) {
+        f.airAttackUsed = true;
+        this.startAttack(w, MOVES[airId]);
+      }
+    }
+    if ((f.state as string) !== 'attack') f.state = 'jump';
+    f.x += dir * 4.9;
+    this.applyGravity(f);
+  }
+
+  private stepAttack(w: Who): void {
+    const f = this.fighters[w];
+    const m = f.move!;
+    f.moveFrame++;
+    if (f.airborne) this.applyGravity(f);
+    this.updateArmor(f, m);
+
+    const inActive = f.moveFrame > m.startup && f.moveFrame <= m.startup + m.active;
+    if (inActive && !f.moveHit) {
+      this.tryHit(w, m);
+    }
+    const total = m.startup + m.active + m.recovery;
+    if (f.moveFrame >= total) {
+      if (!f.moveHit) this.events.push({ t: 'attack_whiff', who: w, move: m });
+      f.move = null; f.moveFrame = 0; f.armor = false;
+      f.state = f.airborne ? 'jump' : 'idle';
+    }
+    if (f.airborne && f.y >= 0 && f.vy > 0) {
+      this.land(f);
+    }
+  }
+
+  /** armor windows: gained when the move enters its window, lost after it */
+  private updateArmor(f: Fighter, m: MoveDef): void {
+    const inWindow = m.armorStart !== undefined &&
+      f.moveFrame >= m.armorStart && f.moveFrame <= m.armorEnd!;
+    if (f.armor) f.armor = inWindow;
+    else if (inWindow) f.armor = true;
+  }
+
+  /** dash / backdash / rush: constant horizontal drift until the timer ends */
+  private stepMomentum(w: Who, speed: number, rushBuff = false): void {
+    const f = this.fighters[w];
+    f.stateT--;
+    f.x += f.facing * speed;
+    if (f.stateT <= 0) {
+      f.state = 'idle';
+      if (rushBuff) f.rushBuff = 40;
+    }
+  }
+
+  private stepParry(w: Who): void {
+    const f = this.fighters[w];
+    f.stateT--;
+    f.moveFrame++;
+    if (f.stateT <= 0) {
+      f.state = 'idle';
+      this.events.push({ t: 'parry_whiff', who: w });
+    }
+  }
+
+  /* ---------- stun / recovery states ---------- */
+
+  private stepStun(w: Who): void {
+    const f = this.fighters[w];
+    const o = this.fighters[w === 0 ? 1 : 0];
+    f.stateT--;
+    if (f.airborne) {
+      this.applyGravity(f);
+      if (f.y >= 0 && f.vy > 0) {
+        this.land(f);
+        f.state = 'knockdown'; f.stateT = KD_LIE + KD_WAKE;
+        this.events.push({ t: 'knockdown', who: w });
+      }
+    } else if (f.stateT <= 0) {
+      f.state = 'idle';
+      o.comboHits = 0;
+    }
+  }
+
+  private stepBlockstun(w: Who, c: Cmd): void {
+    const f = this.fighters[w];
+    const o = this.fighters[w === 0 ? 1 : 0];
+    f.stateT--;
+    f.crouch = c.down;
+    if (f.stateT <= 0) {
+      f.state = 'idle';
+      o.comboHits = 0;
+    }
+  }
+
+  private stepKnockdown(w: Who): void {
+    const f = this.fighters[w];
+    const o = this.fighters[w === 0 ? 1 : 0];
+    f.stateT--;
+    if (f.stateT === KD_WAKE) {
+      f.state = 'wakeup'; f.stateT = KD_WAKE;
+      this.events.push({ t: 'wakeup', who: w });
+    } else if (f.stateT <= 0) {
+      f.state = 'idle';
+      o.comboHits = 0;
+    }
+  }
+
+  private stepWakeup(w: Who): void {
+    const f = this.fighters[w];
+    const o = this.fighters[w === 0 ? 1 : 0];
+    f.stateT--;
+    if (f.stateT <= 0) {
+      f.state = 'idle';
+      o.comboHits = 0;
+    }
+  }
+
+  private stepThrown(w: Who): void {
+    const f = this.fighters[w];
+    f.stateT--;
+    f.x -= f.facing * 6;
+    if (f.stateT <= 0) {
+      f.state = 'knockdown'; f.stateT = KD_LIE + KD_WAKE;
+      this.events.push({ t: 'knockdown', who: w });
+    }
   }
 
   private applyGravity(f: Fighter): void {
@@ -516,17 +564,28 @@ export class Engine {
   private tryHit(w: Who, m: MoveDef): void {
     const a = this.fighters[w];
     const d = this.fighters[w === 0 ? 1 : 0];
-    const dw = (w === 0 ? 1 : 0) as Who;
+    if (!this.hitboxReaches(w, m, d)) return;
+    if (this.defenderUntouchable(d)) return;
+    if (this.resolveParry(w, m, a, d)) return;
+    if (m.level === 'throw') {
+      this.resolveThrow(w, m, a, d);
+      return;
+    }
+    if (this.resolveArmor(w, m, a, d)) return;
+    if (this.resolveBlock(w, m, a, d)) return;
+    this.resolveCleanHit(w, m, a, d);
+  }
 
+  /** horizontal hitbox vs defender body, then vertical band vs hurtbox */
+  private hitboxReaches(w: Who, m: MoveDef, d: Fighter): boolean {
+    const a = this.fighters[w];
     // horizontal hitbox (defender body width scales with character size)
     const x0 = a.x + a.facing * 24;
     const x1 = a.x + a.facing * m.reach;
     const hxMin = Math.min(x0, x1);
     const hxMax = Math.max(x0, x1);
     const dHalf = BODY_HALF * CHAR_SCALE[d.id];
-    const dxMin = d.x - dHalf;
-    const dxMax = d.x + dHalf;
-    if (hxMax < dxMin || hxMin > dxMax) return;
+    if (hxMax < d.x - dHalf || hxMin > d.x + dHalf) return false;
 
     // vertical band: defender hurtbox (taller frame => taller hurtbox)
     const sc = CHAR_SCALE[d.id];
@@ -535,100 +594,113 @@ export class Engine {
     const dBot = d.airborne ? d.y - AIR_BOT * sc : d.y;
     const hitTop = m.hitH0 ?? -250;
     const hitBot = m.hitH1 ?? 0;
-    if (hitBot < dTop || hitTop > dBot) return;
+    return !(hitBot < dTop || hitTop > dBot);
+  }
 
-    // defender invulnerable during wakeup / lying knockdown
-    if (d.state === 'wakeup' && d.stateT > KD_WAKE - 8) return;
-    if (d.state === 'knockdown' && d.stateT > KD_WAKE) return;
-    if (d.state === 'ko') return;
+  /** defender invulnerable during wakeup / lying knockdown / ko */
+  private defenderUntouchable(d: Fighter): boolean {
+    if (d.state === 'wakeup' && d.stateT > KD_WAKE - 8) return true;
+    if (d.state === 'knockdown' && d.stateT > KD_WAKE) return true;
+    return d.state === 'ko';
+  }
 
-    // parry
-    if (d.state === 'parry') {
-      const pFrame = (PARRY_START + PARRY_ACTIVE + PARRY_RECOVER) - d.stateT;
-      if (pFrame > PARRY_START && pFrame <= PARRY_START + PARRY_ACTIVE && m.level !== 'throw') {
-        d.drive = Math.min(MAX_DRIVE, d.drive + 40);
-        d.stateT = 4; // snap out of parry into brief flash
-        a.state = 'stagger'; a.stateT = 26; a.move = null; a.moveFrame = 0; a.armor = false;
-        this.events.push({ t: 'parried', who: dw });
-        this.events.push({ t: 'stagger', who: w, frames: 26 });
-        this.hitstop = 10;
-        a.moveHit = true;
-        return;
-      }
-    }
+  /** perfect-timing parry: big drive reward, attacker staggers */
+  private resolveParry(w: Who, m: MoveDef, a: Fighter, d: Fighter): boolean {
+    if (d.state !== 'parry') return false;
+    const dw = (w === 0 ? 1 : 0) as Who;
+    const pFrame = (PARRY_START + PARRY_ACTIVE + PARRY_RECOVER) - d.stateT;
+    const inParryWindow = pFrame > PARRY_START && pFrame <= PARRY_START + PARRY_ACTIVE;
+    if (!inParryWindow || m.level === 'throw') return false;
 
-    // throw
-    if (m.level === 'throw') {
-      const groundedOk = !d.airborne && d.state !== 'knockdown' && d.state !== 'wakeup';
-      if (!groundedOk) return;
-      const techWindow = m.techable ?? 10;
-      if (this.frame - this.lastTechTry[dw] <= techWindow) {
-        // tech! both pushed
-        a.x -= a.facing * 55;
-        d.x += d.facing * 20;
-        a.state = 'stagger'; a.stateT = 14;
-        d.state = 'idle';
-        this.events.push({ t: 'tech', who: dw });
-        a.moveHit = true;
-        this.hitstop = 6;
-        return;
-      }
-      // thrown
-      d.hp -= m.damage;
-      d.state = 'thrown'; d.stateT = 34; d.lastStunHigh = false;
-      d.hitFlash = 8;
+    d.drive = Math.min(MAX_DRIVE, d.drive + 40);
+    d.stateT = 4; // snap out of parry into brief flash
+    a.state = 'stagger'; a.stateT = 26; a.move = null; a.moveFrame = 0; a.armor = false;
+    this.events.push({ t: 'parried', who: dw });
+    this.events.push({ t: 'stagger', who: w, frames: 26 });
+    this.hitstop = 10;
+    a.moveHit = true;
+    return true;
+  }
+
+  /** throw resolution: tech window first, otherwise the grab connects */
+  private resolveThrow(w: Who, m: MoveDef, a: Fighter, d: Fighter): void {
+    const dw = (w === 0 ? 1 : 0) as Who;
+    const groundedOk = !d.airborne && d.state !== 'knockdown' && d.state !== 'wakeup';
+    if (!groundedOk) return;
+    const techWindow = m.techable ?? 10;
+    if (this.frame - this.lastTechTry[dw] <= techWindow) {
+      // tech! both pushed
+      a.x -= a.facing * 55;
+      d.x += d.facing * 20;
+      a.state = 'stagger'; a.stateT = 14;
+      d.state = 'idle';
+      this.events.push({ t: 'tech', who: dw });
       a.moveHit = true;
-      this.events.push({ t: 'hit', who: dw, move: m, dmg: m.damage, counter: false });
-      this.events.push({ t: 'knockdown', who: dw });
-      this.hitstop = 12;
-      this.shake = 10;
-      a.drive = Math.min(MAX_DRIVE, a.drive + 8);
-      d.drive = Math.max(0, d.drive - 10);
-      if (d.hp <= 0) this.triggerKO(w);
+      this.hitstop = 6;
       return;
     }
+    // thrown
+    d.hp -= m.damage;
+    d.state = 'thrown'; d.stateT = 34; d.lastStunHigh = false;
+    d.hitFlash = 8;
+    a.moveHit = true;
+    this.events.push({ t: 'hit', who: dw, move: m, dmg: m.damage, counter: false });
+    this.events.push({ t: 'knockdown', who: dw });
+    this.hitstop = 12;
+    this.shake = 10;
+    a.drive = Math.min(MAX_DRIVE, a.drive + 8);
+    d.drive = Math.max(0, d.drive - 10);
+    if (d.hp <= 0) this.triggerKO(w);
+  }
 
-    // armor absorption (drive impact)
-    if (d.armor && d.state === 'attack') {
-      d.hp -= Math.floor(m.damage * 0.4);
-      d.hitFlash = 4;
-      this.events.push({ t: 'hit', who: dw, move: m, dmg: Math.floor(m.damage * 0.4), counter: false });
-      this.hitstop = 8;
-      this.shake = 6;
-      a.moveHit = true;
-      if (d.hp <= 0) this.triggerKO(w);
-      return;
-    }
+  /** drive-impact armor: chip damage only, attacker's move connects visually */
+  private resolveArmor(w: Who, m: MoveDef, a: Fighter, d: Fighter): boolean {
+    if (!(d.armor && d.state === 'attack')) return false;
+    const dw = (w === 0 ? 1 : 0) as Who;
+    d.hp -= Math.floor(m.damage * 0.4);
+    d.hitFlash = 4;
+    this.events.push({ t: 'hit', who: dw, move: m, dmg: Math.floor(m.damage * 0.4), counter: false });
+    this.hitstop = 8;
+    this.shake = 6;
+    a.moveHit = true;
+    if (d.hp <= 0) this.triggerKO(w);
+    return true;
+  }
 
-    // block check
-    const holdingBack = (d.facing === 1 && this.currentCmd(dw).left) ||
-      (d.facing === -1 && this.currentCmd(dw).right);
-    const canBlock = holdingBack && !d.airborne &&
-      !['attack', 'hitstun', 'knockdown', 'wakeup', 'stagger', 'thrown', 'ko'].includes(d.state);
+  /** block check: hold back on the ground, correct guard height */
+  private resolveBlock(w: Who, m: MoveDef, a: Fighter, d: Fighter): boolean {
+    const dw = (w === 0 ? 1 : 0) as Who;
+    if (!this.blocksMove(dw, d, m)) return false;
+    const rem = this.attackerRemaining(a);
+    d.state = 'blockstun';
+    d.stateT = Math.max(2, m.blockAdv + rem);
+    d.crouch = this.currentCmd(dw).down;
+    d.blockFlash = 6;
+    const push = 10;
+    this.pushApart(d, a, push, 4);
+    d.drive = Math.min(MAX_DRIVE, d.drive + 2);
+    a.drive = Math.min(MAX_DRIVE, a.drive + 4);
+    this.events.push({ t: 'blocked', who: dw, move: m });
+    a.moveHit = true;
+    this.hitstop = 5;
+    return true;
+  }
+
+  /** defender holds back on the ground (not in an unblockable state) and guards the right height */
+  private blocksMove(dw: Who, d: Fighter, m: MoveDef): boolean {
+    const cmd = this.currentCmd(dw);
+    const holdingBack = (d.facing === 1 && cmd.left) || (d.facing === -1 && cmd.right);
+    const canBlock = holdingBack && !d.airborne && !UNBLOCKABLE_STATES.includes(d.state);
     const blocksLow = canBlock && d.crouch;
     const blocksHigh = canBlock && !d.crouch;
-    const blocked =
-      (m.level === 'low' && blocksLow) ||
+    return (m.level === 'low' && blocksLow) ||
       (m.level === 'overhead' && blocksHigh) ||
       ((m.level === 'high' || m.level === 'mid') && (blocksLow || blocksHigh));
+  }
 
-    if (blocked) {
-      const rem = this.attackerRemaining(a);
-      d.state = 'blockstun';
-      d.stateT = Math.max(2, m.blockAdv + rem);
-      d.crouch = this.currentCmd(dw).down;
-      d.blockFlash = 6;
-      const push = 10;
-      this.pushApart(d, a, push, 4);
-      d.drive = Math.min(MAX_DRIVE, d.drive + 2);
-      a.drive = Math.min(MAX_DRIVE, a.drive + 4);
-      this.events.push({ t: 'blocked', who: dw, move: m });
-      a.moveHit = true;
-      this.hitstop = 5;
-      return;
-    }
-
-    // clean hit
+  /** clean hit: damage scaling, counter bonus, juggle rules, stun, drive swings */
+  private resolveCleanHit(w: Who, m: MoveDef, a: Fighter, d: Fighter): void {
+    const dw = (w === 0 ? 1 : 0) as Who;
     const counter = d.state === 'attack' && d.moveFrame <= d.move!.startup;
     let dmg = m.damage * comboScale(a.comboHits);
     if (counter) dmg *= 1.25;
@@ -789,7 +861,7 @@ function view(f: Fighter, dist: number): FighterView {
     move: f.move ? f.move.name : null,
     movePhase, moveFrame: f.moveFrame, moveTotal,
     juggle: f.juggle,
-    name: f.id === 'kaito' ? 'Kaito Ren' : 'VX-9',
+    name: CHAR_INFO[f.id].name,
   };
 }
 

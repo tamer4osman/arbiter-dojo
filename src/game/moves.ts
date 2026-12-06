@@ -219,7 +219,7 @@ export const CHAR_INFO: Record<FighterId, { name: string; tag: string; color: st
   vx9: { name: 'VX-9 ARBITER', tag: 'OMNIDECIDE KERNEL', color: '#37e6ff' },
 };
 
-export const FRAME_SCALE = [1.0, 0.85, 0.7, 0.6, 0.5, 0.45];
+const FRAME_SCALE = [1.0, 0.85, 0.7, 0.6, 0.5, 0.45];
 
 export function comboScale(nHits: number): number {
   return FRAME_SCALE[Math.min(nHits, FRAME_SCALE.length - 1)];

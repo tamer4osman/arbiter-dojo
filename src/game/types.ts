@@ -13,7 +13,7 @@ export type MoveId =
   | 'air_lp' | 'air_mp' | 'air_hp' | 'air_lk' | 'air_mk' | 'air_hk'
   | 'throw' | 'drive_impact';
 
-export type Level = 'high' | 'mid' | 'low' | 'overhead' | 'throw';
+type Level = 'high' | 'mid' | 'low' | 'overhead' | 'throw';
 
 export interface MoveDef {
   id: MoveId;
@@ -112,6 +112,7 @@ export type GameEvent =
 export type Phase = 'intro' | 'fight' | 'ko' | 'roundend' | 'matchend';
 
 export interface MatchConfig {
+  playerChar: FighterId;     // the human's fighter; the AI takes the other
   difficulty: 'rookie' | 'veteran' | 'master';
   persona: 'rushdown' | 'counter' | 'adaptive';
   stage: string;

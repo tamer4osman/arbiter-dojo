@@ -7,9 +7,9 @@ import { ArbiterAI, AIStatus, DifficultyCfg, PersonaCfg } from './ai';
 import { KernelBridge } from './kernelClient';
 import { ExperienceBrain } from './brain';
 import { MOVES } from './moves';
-import { Cmd, FState, MatchConfig, MoveId, Who, emptyCmd, FLOOR_Y, VIEW_H, VIEW_W } from './types';
+import { Cmd, Fighter, FState, GameEvent, MatchConfig, MoveId, Who, emptyCmd, FLOOR_Y, VIEW_H, VIEW_W } from './types';
 
-export interface GameCallbacks {
+interface GameCallbacks {
   onMatchEnd: (playerWon: boolean, score: [number, number]) => void;
   onPauseRequest: () => void;
 }
@@ -48,7 +48,7 @@ export class Game {
     this.cfg = cfg;
     this.cb = cb;
     this.brain = brain;
-    this.engine = new Engine(2);
+    this.engine = new Engine(2, cfg.playerChar);
     this.renderer = new Renderer(ctx, assets);
     this.ai = new ArbiterAI(bridge, diff, persona, brain, 1);
     this.aiStatus = this.ai.status;
@@ -165,42 +165,37 @@ export class Game {
     }
   }
 
-  private buildPlayerCmd(): Cmd {
-    const k = this.keys;
-    const c = emptyCmd();
-    if (k.has('ArrowLeft') || k.has('KeyA')) c.left = true;
-    if (k.has('ArrowRight') || k.has('KeyD')) c.right = true;
-    if (k.has('ArrowUp') || k.has('KeyW')) c.up = true;
-    if (k.has('ArrowDown') || k.has('KeyS')) c.down = true;
+  /* keyboard -> Cmd flag table (movement, six buttons, drive system) */
+  private static readonly KEY_CMD: Array<[string, keyof Cmd]> = [
+    ['ArrowLeft', 'left'], ['KeyA', 'left'],
+    ['ArrowRight', 'right'], ['KeyD', 'right'],
+    ['ArrowUp', 'up'], ['KeyW', 'up'],
+    ['ArrowDown', 'down'], ['KeyS', 'down'],
     // punches
-    if (k.has('KeyJ')) c.lp = true;
-    if (k.has('KeyK')) c.mp = true;
-    if (k.has('KeyL')) c.hp = true;
+    ['KeyJ', 'lp'], ['KeyK', 'mp'], ['KeyL', 'hp'],
     // kicks
-    if (k.has('KeyU')) c.lk = true;
-    if (k.has('KeyI')) c.mk = true;
-    if (k.has('KeyO')) c.hk = true;
+    ['KeyU', 'lk'], ['KeyI', 'mk'], ['KeyO', 'hk'],
     // command moves
-    if (k.has('KeyB')) c.throw = true;
-    if (k.has('KeyN')) c.impact = true;
-    if (k.has('KeyM')) c.parry = true;
-    if (k.has('Comma')) c.rush = true;
+    ['KeyB', 'throw'], ['KeyN', 'impact'], ['KeyM', 'parry'], ['Comma', 'rush'],
+  ];
+
+  /* flags merged from the gamepad command */
+  private static readonly MERGE_FLAGS: Array<keyof Cmd> = [
+    'left', 'right', 'up', 'down',
+    'lp', 'mp', 'hp', 'lk', 'mk', 'hk',
+    'throw', 'impact', 'parry', 'rush',
+  ];
+
+  private buildPlayerCmd(): Cmd {
+    const c = emptyCmd();
+    for (const [code, flag] of Game.KEY_CMD) {
+      if (this.keys.has(code)) c[flag] = true;
+    }
     const pad = this.buildPadCmd();
     if (pad) {
-      c.left = c.left || pad.left;
-      c.right = c.right || pad.right;
-      c.up = c.up || pad.up;
-      c.down = c.down || pad.down;
-      c.lp = c.lp || pad.lp;
-      c.mp = c.mp || pad.mp;
-      c.hp = c.hp || pad.hp;
-      c.lk = c.lk || pad.lk;
-      c.mk = c.mk || pad.mk;
-      c.hk = c.hk || pad.hk;
-      c.throw = c.throw || pad.throw;
-      c.impact = c.impact || pad.impact;
-      c.parry = c.parry || pad.parry;
-      c.rush = c.rush || pad.rush;
+      for (const flag of Game.MERGE_FLAGS) {
+        c[flag] = c[flag] || pad[flag];
+      }
     }
     return c;
   }
@@ -275,69 +270,77 @@ export class Game {
     this.prevCmd = playerCmd;
   }
 
-  private dispatchFx(events: ReturnType<Engine['drainEvents']>): void {
+  private dispatchFx(events: GameEvent[]): void {
     const e = this.engine;
     const [p1, p2] = e.fighters;
     for (const ev of events) {
-      const victim = ev.who === 0 ? p1 : p2;
-      const actor = ev.who === 0 ? p2 : p1;
       switch (ev.t) {
-        case 'hit': {
-          const heavy = ev.move.fxHeavy || ev.counter || ev.dmg >= 100;
-          this.renderer.spawn(heavy ? 'heavyflash' : 'hitspark',
-            victim.x - victim.facing * 30, FLOOR_Y + victim.y - (victim.crouch ? 90 : 170));
-          this.sfx.hit(heavy);
-          if (ev.who === 0) this.rumble(heavy ? 1.0 : 0.7, heavy ? 0.6 : 0.35, heavy ? 200 : 120);
-          if (ev.counter) {
-            this.renderer.spawn('counter', victim.x, FLOOR_Y - 330,
-              { text: 'COUNTER', color: '#ff5040' });
-          }
-          break;
-        }
-        case 'blocked':
-          this.renderer.spawn('guard', victim.x + victim.facing * 50, FLOOR_Y - 160);
-          this.sfx.block();
-          break;
-        case 'parried':
-          this.renderer.spawn('parry', actor.x, FLOOR_Y - 180);
-          this.sfx.parry();
-          break;
-        case 'tech':
-          this.renderer.spawn('dust', victim.x, FLOOR_Y - 40);
-          this.renderer.spawn('tech', victim.x, FLOOR_Y - 300, { text: 'TECH', color: '#7ee8ff' });
-          this.sfx.tech();
-          break;
-        case 'dash':
-          this.renderer.spawn('dust', actor.x, FLOOR_Y - 30);
-          this.sfx.dash();
-          break;
-        case 'jump':
-          this.sfx.jump();
-          break;
-        case 'knockdown':
-          this.renderer.spawn('dust', victim.x, FLOOR_Y - 30);
-          break;
-        case 'parry_whiff':
-          break;
-        case 'rush':
-          this.sfx.dash();
-          break;
-        case 'stagger':
-          break;
-        case 'attack_start':
-          if (ev.move.id === 'drive_impact') {
-            this.renderer.spawn('guard', actor.x, FLOOR_Y - 170);
-          }
-          break;
-        case 'throw_start':
-          break;
-        case 'attack_whiff':
-          break;
-        case 'wakeup':
-          break;
+        case 'hit': this.fxHit(ev, p1, p2); break;
+        case 'blocked': this.fxBlocked(ev, p1, p2); break;
+        case 'parried': this.fxParried(ev, p1, p2); break;
+        case 'tech': this.fxTech(ev, p1, p2); break;
+        case 'dash': this.fxDash(ev, p1, p2); break;
+        case 'jump': this.sfx.jump(); break;
+        case 'knockdown': this.fxKnockdown(ev, p1, p2); break;
+        case 'rush': this.sfx.dash(); break;
+        case 'attack_start': this.fxAttackStart(ev, p1, p2); break;
+        // parry_whiff / stagger / throw_start / attack_whiff / wakeup: no fx
       }
     }
-    // KO burst
+    this.fxKoBurst(p1, p2);
+  }
+
+  private fxHit(ev: GameEvent & { t: 'hit' }, p1: Fighter, p2: Fighter): void {
+    const victim = ev.who === 0 ? p1 : p2;
+    const heavy = ev.move.fxHeavy || ev.counter || ev.dmg >= 100;
+    this.renderer.spawn(heavy ? 'heavyflash' : 'hitspark',
+      victim.x - victim.facing * 30, FLOOR_Y + victim.y - (victim.crouch ? 90 : 170));
+    this.sfx.hit(heavy);
+    if (ev.who === 0) this.rumble(heavy ? 1.0 : 0.7, heavy ? 0.6 : 0.35, heavy ? 200 : 120);
+    if (ev.counter) {
+      this.renderer.spawn('counter', victim.x, FLOOR_Y - 330,
+        { text: 'COUNTER', color: '#ff5040' });
+    }
+  }
+
+  private fxBlocked(ev: GameEvent & { t: 'blocked' }, p1: Fighter, p2: Fighter): void {
+    const victim = ev.who === 0 ? p1 : p2;
+    this.renderer.spawn('guard', victim.x + victim.facing * 50, FLOOR_Y - 160);
+    this.sfx.block();
+  }
+
+  private fxParried(ev: GameEvent & { t: 'parried' }, p1: Fighter, p2: Fighter): void {
+    const actor = ev.who === 0 ? p2 : p1;
+    this.renderer.spawn('parry', actor.x, FLOOR_Y - 180);
+    this.sfx.parry();
+  }
+
+  private fxTech(ev: GameEvent & { t: 'tech' }, p1: Fighter, p2: Fighter): void {
+    const victim = ev.who === 0 ? p1 : p2;
+    this.renderer.spawn('dust', victim.x, FLOOR_Y - 40);
+    this.renderer.spawn('tech', victim.x, FLOOR_Y - 300, { text: 'TECH', color: '#7ee8ff' });
+    this.sfx.tech();
+  }
+
+  private fxDash(ev: GameEvent & { t: 'dash' }, p1: Fighter, p2: Fighter): void {
+    const actor = ev.who === 0 ? p2 : p1;
+    this.renderer.spawn('dust', actor.x, FLOOR_Y - 30);
+    this.sfx.dash();
+  }
+
+  private fxKnockdown(ev: GameEvent & { t: 'knockdown' }, p1: Fighter, p2: Fighter): void {
+    const victim = ev.who === 0 ? p1 : p2;
+    this.renderer.spawn('dust', victim.x, FLOOR_Y - 30);
+  }
+
+  private fxAttackStart(ev: GameEvent & { t: 'attack_start' }, p1: Fighter, p2: Fighter): void {
+    if (ev.move.id !== 'drive_impact') return;
+    const actor = ev.who === 0 ? p2 : p1;
+    this.renderer.spawn('guard', actor.x, FLOOR_Y - 170);
+  }
+
+  private fxKoBurst(p1: Fighter, p2: Fighter): void {
+    const e = this.engine;
     if (e.phase === 'ko' && e.koSlowmo && e.announce?.text === 'K.O.') {
       const loser = e.roundWinner === 0 ? p2 : p1;
       if (!this.koFxSpawned) {
