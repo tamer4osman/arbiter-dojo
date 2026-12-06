@@ -30,7 +30,7 @@ export interface TrainState {
   error: string | null;
 }
 
-export interface EvalResult {
+interface EvalResult {
   wins: number; losses: number; draws: number; total: number;
   /** summed (trainee hp - opponent hp) at match end, positive = dominant */
   hpDiffSum: number;

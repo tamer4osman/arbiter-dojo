@@ -11,7 +11,7 @@
  *   3. DECIDE   - kernel.evaluateChoice(instruction, options, context)
  *   4. EXECUTE  - translate the chosen action into virtual controller input
  */
-import { Cmd, emptyCmd, GameEvent, MAX_DRIVE, Who } from './types';
+import { Cmd, emptyCmd, GameEvent, Who } from './types';
 import { Snapshot } from './engine';
 import { KernelBridge } from './kernelClient';
 import { ExperienceBrain } from './brain';
@@ -125,17 +125,111 @@ export interface AIStatus {
 
 const bandOf = (d: number): Band => (d < 150 ? 'close' : d < 330 ? 'mid' : 'far');
 
+/* move-id -> attack class (air_* ids resolve by prefix) */
+const CLASS_BY_MOVE: Record<string, AtkClass> = {
+  lp: 'light', lk: 'light',
+  mp: 'med', mk: 'med', cr_mp: 'med',
+  hp: 'heavy', hk: 'heavy', cr_hp: 'heavy', launcher: 'heavy',
+  cr_lp: 'low', cr_lk: 'low', cr_mk: 'low', cr_hk: 'low',
+  throw: 'throw',
+};
+
 function classOf(moveId: string): AtkClass {
-  if (moveId === 'lp' || moveId === 'lk') return 'light';
-  if (moveId === 'mp' || moveId === 'mk' || moveId === 'cr_mp') return 'med';
-  if (moveId === 'hp' || moveId === 'hk' || moveId === 'cr_hp' || moveId === 'launcher') return 'heavy';
-  if (moveId === 'cr_lp' || moveId === 'cr_lk' || moveId === 'cr_mk' || moveId === 'cr_hk') return 'low';
-  if (moveId === 'throw') return 'throw';
   if (moveId.startsWith('air_')) return 'air';
-  return 'impact';
+  return CLASS_BY_MOVE[moveId] ?? 'impact';
 }
 
 interface DecisionCredit { kind: string; option: string; born: number; }
+
+/* ---------------- EXECUTE: choice -> virtual input scripts ----------------
+ *
+ * Every kernel choice maps to a short scripted input sequence. Recipes are
+ * grouped by decision kind; each receives the current spatial context.
+ * Frames are exact - the E2E suite asserts several of these timings. */
+
+interface PlanCtx {
+  toward: 'left' | 'right';
+  away: 'left' | 'right';
+  fwd: Partial<Cmd>;            // hold toward the player
+  back: Partial<Cmd>;           // hold away from the player
+  block: Partial<Cmd>;          // hold away (guard)
+  blockLow: Partial<Cmd>;       // hold away + down (low guard)
+  S: (cmd: Partial<Cmd>, frames?: number, until?: Band, timeout?: number) => PlanStep;
+}
+
+type Recipe = (x: PlanCtx) => PlanStep[];
+
+const NEUTRAL_PLANS: Record<string, Recipe> = {
+  hold_ground_block: (x) => [x.S(x.block, 26)],
+  hold_block_low: (x) => [x.S(x.blockLow, 26)],
+  walk_approach: (x) => [x.S(x.fwd, undefined, 'close', 40)],
+  walk_retreat: (x) => [x.S(x.back, 20)],
+  dash_in: (x) => [x.S({ [x.toward]: true }, 1), x.S({}, 3), x.S(x.fwd, 1), x.S(x.fwd, 16)],
+  poke_light: (x) => [x.S(x.fwd, undefined, 'close', 36), x.S({ ...x.fwd, lp: true }, 2), x.S(x.block, 14)],
+  poke_low: (x) => [x.S(x.fwd, undefined, 'close', 36), x.S({ down: true, lk: true }, 2), x.S(x.blockLow, 16)],
+  poke_mid: (x) => [x.S(x.fwd, undefined, 'close', 40), x.S({ ...x.fwd, mk: true }, 2), x.S(x.block, 16)],
+  kick_chain: (x) => [x.S(x.fwd, undefined, 'close', 36), x.S({ ...x.fwd, lk: true }, 2), x.S({}, 5),
+    x.S({ mk: true }, 2), x.S(x.block, 16)],
+  heavy_swing: (x) => [x.S(x.fwd, undefined, 'close', 44), x.S({ ...x.fwd, hp: true }, 2), x.S(x.block, 20)],
+  heavy_kick_swing: (x) => [x.S(x.fwd, undefined, 'close', 44), x.S({ ...x.fwd, hk: true }, 2), x.S(x.blockLow, 22)],
+  sweep_knockdown: (x) => [x.S(x.fwd, undefined, 'close', 40), x.S({ down: true, hk: true }, 2), x.S(x.blockLow, 18)],
+  bait_throw_walk: (x) => [x.S(x.back, 8), x.S(x.fwd, undefined, 'close', 14), x.S(x.block, 16)],
+  jump_in: (x) => [x.S({ ...x.fwd, up: true }, 2), x.S(x.fwd, 12), x.S({ ...x.fwd, mp: true }, 3), x.S(x.block, 22)],
+  drive_rush_in: (x) => [x.S({ ...x.fwd, rush: true }, 2), x.S(x.fwd, 22), x.S({ ...x.fwd, mp: true }, 2), x.S(x.block, 12)],
+  drive_impact: (x) => [x.S({ impact: true }, 2), x.S(x.block, 34)],
+};
+
+const OFFENSE_PLANS: Record<string, Recipe> = {
+  continue_light: (x) => [x.S({ lp: true }, 2), x.S({}, 5), x.S({ lp: true }, 2), x.S(x.block, 12)],
+  continue_low: (x) => [x.S({ down: true, lk: true }, 2), x.S({}, 5), x.S({ down: true, lk: true }, 2), x.S(x.blockLow, 14)],
+  continue_kick: (x) => [x.S({ mp: true }, 2), x.S({}, 5), x.S({ mk: true }, 2), x.S(x.block, 14)],
+  throw_attempt: (x) => [x.S(x.fwd, undefined, 'close', 18), x.S({ throw: true }, 2), x.S(x.block, 12)],
+  frame_trap_mid: (x) => [x.S({}, 8), x.S({ mp: true }, 2), x.S(x.block, 16)],
+  drive_rush_pressure: (x) => [x.S({ ...x.fwd, rush: true }, 2), x.S(x.fwd, 22), x.S({ lp: true }, 2), x.S(x.block, 14)],
+  backdash_reset: (x) => [x.S({ [x.away]: true }, 1), x.S({}, 3), x.S({ [x.away]: true }, 1), x.S(x.back, 10)],
+  stop_and_block: (x) => [x.S(x.block, 24)],
+};
+
+const PUNISH_PLANS: Record<string, Recipe> = {
+  punish_heavy: (x) => [x.S(x.fwd, undefined, 'close', 24), x.S({ hp: true }, 2), x.S({ ...x.fwd, mp: true }, 2), x.S(x.block, 18)],
+  punish_hk: (x) => [x.S(x.fwd, undefined, 'close', 24), x.S({ hk: true }, 2), x.S(x.block, 22)],
+  punish_sweep: (x) => [x.S(x.fwd, undefined, 'close', 22), x.S({ down: true, hk: true }, 2), x.S(x.blockLow, 20)],
+  punish_launcher: (x) => [x.S(x.fwd, undefined, 'close', 22), x.S({ ...x.fwd, hp: true }, 2), x.S({}, 8),
+    x.S({ mp: true }, 2), x.S({}, 6), x.S({ hp: true }, 2), x.S(x.block, 20)],
+  punish_throw: (x) => [x.S(x.fwd, undefined, 'close', 14), x.S({ throw: true }, 2), x.S({}, 10)],
+  punish_drive_impact: (x) => [x.S({ impact: true }, 2), x.S(x.block, 34)],
+  safe_poke: (x) => [x.S({ ...x.fwd, lp: true }, 2), x.S(x.block, 18)],
+};
+
+const ANTIAIR_PLANS: Record<string, Recipe> = {
+  anti_air_launcher: (x) => [x.S({ ...x.fwd, hp: true }, 2), x.S({}, 10), x.S({ mp: true }, 2), x.S(x.block, 20)],
+  anti_air_heavy: (x) => [x.S({ hp: true }, 2), x.S(x.block, 20)],
+  block_low: (x) => [x.S(x.blockLow, 28)],
+  block_stand: (x) => [x.S(x.block, 28)],
+  backdash_escape: (x) => [x.S({ [x.away]: true }, 1), x.S({}, 3), x.S({ [x.away]: true }, 1), x.S(x.back, 12)],
+  drive_impact_aa: (x) => [x.S({ impact: true }, 2), x.S(x.block, 34)],
+};
+
+const WAKEUP_PLANS: Record<string, Recipe> = {
+  wake_block_low: (x) => [x.S(x.blockLow, 30)],
+  wake_block_high: (x) => [x.S(x.block, 30)],
+  wake_throw_tech: (x) => [x.S({ throw: true }, 2), x.S({}, 6), x.S({ throw: true }, 2), x.S({}, 6), x.S(x.blockLow, 12)],
+  wake_revenge_jab: (x) => [x.S({ lp: true }, 2), x.S({}, 6), x.S({ lp: true }, 2), x.S(x.block, 12)],
+  wake_jump_escape: (x) => [x.S({ ...x.back, up: true }, 2), x.S(x.back, 28)],
+  wake_backdash: (x) => [x.S({ [x.away]: true }, 1), x.S({}, 3), x.S({ [x.away]: true }, 1), x.S(x.back, 14)],
+};
+
+const JUGGLE_PLANS: Record<string, Recipe> = {
+  juggle_medium: (x) => [x.S({}, 9), x.S({ mp: true }, 2), x.S({}, 7), x.S({ hp: true }, 2), x.S(x.block, 18)],
+  juggle_heavy: (x) => [x.S({}, 11), x.S({ hp: true }, 2), x.S(x.block, 20)],
+  drive_rush_extend: (x) => [x.S({ ...x.fwd, rush: true }, 2), x.S(x.fwd, 18), x.S({ mp: true }, 2), x.S({}, 6), x.S({ hp: true }, 2), x.S(x.block, 18)],
+  reset_to_block: (x) => [x.S(x.block, 24)],
+};
+
+const PLAN_RECIPES: Record<string, Recipe> = {
+  ...NEUTRAL_PLANS, ...OFFENSE_PLANS, ...PUNISH_PLANS,
+  ...ANTIAIR_PLANS, ...WAKEUP_PLANS, ...JUGGLE_PLANS,
+};
 
 /** Damage-scaled reward magnitude for landing/taking a hit, in [0.3, 1]. */
 function hitReward(dmg: number): number {
@@ -186,90 +280,163 @@ export class ArbiterAI {
     this.frameAdvance(snap);
     const f = this.frame();
 
+    this.profileOpenings(events, f);
+    this.countThrowsLanded(events);
+    this.outcomeRewards(events, f);
+    this.watchWindows(snap, f);
+    this.decayHabits(f);
+
+    this.prevOppState = snap.opp.state;
+  }
+
+  /** habit profiling from visible opponent actions; token order = event order */
+  private profileOpenings(events: GameEvent[], f: number): void {
     for (const ev of events) {
-      // events about the OPPONENT (from this AI's perspective) or involving it
-      if (ev.t === 'attack_start' && ev.who === this.oppIdx) {
-        const band = bandOf(ev.dist);
-        const cls = classOf(ev.move.id);
-        this.habits.openers[band][cls]++;
-        this.habits.observed++;
-        if (cls === 'low') this.habits.lows++;
-        this.habits.attacks.push(f);
-        this.habits.recentTokens.push(`P:atk:${cls}:${band}:started`);
-      } else if (ev.t === 'blocked' && ev.who === this.oppIdx) {
-        // they blocked my attack - start watching what they do next
-        this.watchAfterBlock = f + 14;
-        this.watchAfterBlockSeen = false;
-        this.habits.recentTokens.push('P:blocked');
-        this.rewardDecision(-0.15, f);          // offense did not pay off
-      } else if (ev.t === 'hit' && ev.who === this.selfIdx) {
-        this.habits.landedOnAI.push(f);
-        this.habits.recentTokens.push(`P:hit:${ev.move.id}:${ev.dmg}`);
-        this.rewardDecision(-hitReward(ev.dmg), f);
-      } else if (ev.t === 'hit' && ev.who === this.oppIdx) {
-        this.habits.recentTokens.push('P:took_hit');
-        this.rewardDecision(hitReward(ev.dmg), f);
-      } else if (ev.t === 'tech' && ev.who === this.oppIdx) {
-        this.habits.techs++;
-        this.habits.recentTokens.push('P:throw_tech');
-        this.rewardDecision(-0.5, f);           // throw was read
-      } else if (ev.t === 'parried' && ev.who === this.oppIdx) {
-        this.rewardDecision(-0.7, f);           // attack was parried - bad choice
-      } else if (ev.t === 'attack_whiff' && ev.who === this.selfIdx) {
-        this.rewardDecision(-0.35, f);          // whiffed - risky and fruitless
-      } else if (ev.t === 'jump' && ev.who === this.oppIdx) {
-        this.habits.jumps.push(f);
-        this.habits.recentTokens.push('P:jump');
-      } else if (ev.t === 'dash' && ev.who === this.oppIdx) {
-        this.habits.recentTokens.push(ev.back ? 'P:backdash' : 'P:dash_fwd');
-      } else if (ev.t === 'wakeup' && ev.who === this.oppIdx) {
-        this.watchWake = f + 22;
-        this.watchWakeSeen = false;
-      } else if (ev.t === 'knockdown' && ev.who === this.oppIdx) {
-        this.habits.recentTokens.push('P:knocked_down');
-      } else if (ev.t === 'attack_whiff' && ev.who === this.oppIdx) {
-        this.habits.recentTokens.push(`P:whiff:${ev.move.id}`);
+      switch (ev.t) {
+        case 'attack_start': this.onOppOpening(ev, f); break;
+        case 'blocked': this.onOppBlockedMe(ev, f); break;
+        case 'hit': this.onOppHit(ev, f); break;
+        case 'tech': this.onOppTech(ev, f); break;
+        case 'jump': this.onOppJump(ev, f); break;
+        case 'dash': this.onOppDash(ev, f); break;
+        case 'wakeup': this.onOppWakeup(ev, f); break;
+        case 'knockdown': this.onOppKnockdown(ev, f); break;
+        case 'attack_whiff': this.onOppWhiff(ev, f); break;
       }
     }
+  }
 
-    // throw landed on opponent
+  private onOppOpening(ev: GameEvent & { t: 'attack_start' }, f: number): void {
+    if (ev.who !== this.oppIdx) return;
+    const band = bandOf(ev.dist);
+    const cls = classOf(ev.move.id);
+    this.habits.openers[band][cls]++;
+    this.habits.observed++;
+    if (cls === 'low') this.habits.lows++;
+    this.habits.attacks.push(f);
+    this.habits.recentTokens.push(`P:atk:${cls}:${band}:started`);
+  }
+
+  private onOppBlockedMe(ev: GameEvent & { t: 'blocked' }, f: number): void {
+    if (ev.who !== this.oppIdx) return;
+    // they blocked my attack - start watching what they do next
+    this.watchAfterBlock = f + 14;
+    this.watchAfterBlockSeen = false;
+    this.habits.recentTokens.push('P:blocked');
+  }
+
+  private onOppHit(ev: GameEvent & { t: 'hit' }, f: number): void {
+    if (ev.who === this.selfIdx) {
+      this.habits.landedOnAI.push(f);
+      this.habits.recentTokens.push(`P:hit:${ev.move.id}:${ev.dmg}`);
+    } else if (ev.who === this.oppIdx) {
+      this.habits.recentTokens.push('P:took_hit');
+    }
+  }
+
+  private onOppTech(ev: GameEvent & { t: 'tech' }, f: number): void {
+    if (ev.who !== this.oppIdx) return;
+    this.habits.techs++;
+    this.habits.recentTokens.push('P:throw_tech');
+  }
+
+  private onOppJump(ev: GameEvent & { t: 'jump' }, f: number): void {
+    if (ev.who !== this.oppIdx) return;
+    this.habits.jumps.push(f);
+    this.habits.recentTokens.push('P:jump');
+  }
+
+  private onOppDash(ev: GameEvent & { t: 'dash' }, f: number): void {
+    if (ev.who !== this.oppIdx) return;
+    this.habits.recentTokens.push(ev.back ? 'P:backdash' : 'P:dash_fwd');
+  }
+
+  private onOppWakeup(ev: GameEvent & { t: 'wakeup' }, f: number): void {
+    if (ev.who !== this.oppIdx) return;
+    this.watchWake = f + 22;
+    this.watchWakeSeen = false;
+  }
+
+  private onOppKnockdown(ev: GameEvent & { t: 'knockdown' }, f: number): void {
+    if (ev.who !== this.oppIdx) return;
+    this.habits.recentTokens.push('P:knocked_down');
+  }
+
+  private onOppWhiff(ev: GameEvent & { t: 'attack_whiff' }, f: number): void {
+    if (ev.who !== this.oppIdx) return;
+    this.habits.recentTokens.push(`P:whiff:${ev.move.id}`);
+  }
+
+  /** throws that actually landed on the opponent */
+  private countThrowsLanded(events: GameEvent[]): void {
     for (const ev of events) {
       if (ev.t === 'hit' && ev.who === this.oppIdx && ev.move.id === 'throw') {
         this.habits.thrownToThem++;
       }
     }
+  }
 
-    // watch windows
-    if (this.watchAfterBlock > 0 && f <= this.watchAfterBlock) {
-      const opp = snap.opp;
+  /** visible consequences credit or punish the decision awaiting its outcome */
+  private outcomeRewards(events: GameEvent[], f: number): void {
+    for (const ev of events) {
+      if (ev.t === 'blocked' && ev.who === this.oppIdx) {
+        this.rewardDecision(-0.15, f);          // offense did not pay off
+      } else if (ev.t === 'hit' && ev.who === this.selfIdx) {
+        this.rewardDecision(-hitReward(ev.dmg), f);
+      } else if (ev.t === 'hit' && ev.who === this.oppIdx) {
+        this.rewardDecision(hitReward(ev.dmg), f);
+      } else if (ev.t === 'tech' && ev.who === this.oppIdx) {
+        this.rewardDecision(-0.5, f);           // throw was read
+      } else if (ev.t === 'parried' && ev.who === this.oppIdx) {
+        this.rewardDecision(-0.7, f);           // attack was parried - bad choice
+      } else if (ev.t === 'attack_whiff' && ev.who === this.selfIdx) {
+        this.rewardDecision(-0.35, f);          // whiffed - risky and fruitless
+      }
+    }
+  }
+
+  /** what does the player do after blocking me, and while I am on the floor */
+  private watchWindows(snap: Snapshot, f: number): void {
+    this.watchAfterMyBlock(snap, f);
+    this.watchMyWakeup(snap, f);
+  }
+
+  private watchAfterMyBlock(snap: Snapshot, f: number): void {
+    if (this.watchAfterBlock <= 0) return;
+    const opp = snap.opp;
+    if (f <= this.watchAfterBlock) {
       if (!this.watchAfterBlockSeen) {
         if (opp.state === 'attack') { this.habits.afterBlock.attack++; this.watchAfterBlockSeen = true; }
         else if (opp.state === 'walk' || opp.state === 'dash' || opp.state === 'backdash') {
           this.habits.afterBlock.retreat++; this.watchAfterBlockSeen = true;
         }
       }
-    } else if (this.watchAfterBlock > 0 && f > this.watchAfterBlock) {
+    } else {
       if (!this.watchAfterBlockSeen) this.habits.afterBlock.none++;
       this.watchAfterBlock = -1;
     }
-    if (this.watchWake > 0 && f <= this.watchWake) {
+  }
+
+  private watchMyWakeup(snap: Snapshot, f: number): void {
+    if (this.watchWake <= 0) return;
+    if (f <= this.watchWake) {
       if (!this.watchWakeSeen) {
         const opp = snap.opp;
         if (opp.state === 'attack') { this.habits.onWake.attack++; this.watchWakeSeen = true; }
         else if (opp.state === 'jump') { this.habits.onWake.jump++; this.watchWakeSeen = true; }
       }
-    } else if (this.watchWake > 0 && f > this.watchWake) {
+    } else {
       if (!this.watchWakeSeen) this.habits.onWake.wait++;
       this.watchWake = -1;
     }
+  }
 
-    // decay old timestamps
+  /** keep the rolling habit windows fresh */
+  private decayHabits(f: number): void {
     while (this.habits.attacks.length && f - this.habits.attacks[0] > 600) this.habits.attacks.shift();
     while (this.habits.jumps.length && f - this.habits.jumps[0] > 600) this.habits.jumps.shift();
     while (this.habits.landedOnAI.length && f - this.habits.landedOnAI[0] > 600) this.habits.landedOnAI.shift();
     if (this.habits.recentTokens.length > 12) this.habits.recentTokens.splice(0, this.habits.recentTokens.length - 12);
-
-    this.prevOppState = snap.opp.state;
   }
 
   private frameCounter = 0;
@@ -285,7 +452,7 @@ export class ArbiterAI {
     const lines: string[] = [];
     lines.push('SITUATION');
     lines.push(`dist=${bandOf(snap.dist)}(${Math.round(snap.dist)}px) | round ${snap.round} (you ${snap.self.wins} - player ${snap.opp.wins}) | timer ${Math.ceil(snap.timer / 60)}s`);
-    lines.push(`YOU VX-9: hp ${snap.self.hp} drive ${Math.round(snap.self.drive)} | state ${snap.self.state}${snap.self.move ? ':' + snap.self.move + ':' + snap.self.movePhase : ''} | crouch ${snap.self.crouch ? 'yes' : 'no'} | air ${snap.self.airborne ? 'yes' : 'no'} | corner ${snap.selfWallBehind ? 'yes' : 'no'}`);
+    lines.push(`YOU ${snap.self.name.toUpperCase()}: hp ${snap.self.hp} drive ${Math.round(snap.self.drive)} | state ${snap.self.state}${snap.self.move ? ':' + snap.self.move + ':' + snap.self.movePhase : ''} | crouch ${snap.self.crouch ? 'yes' : 'no'} | air ${snap.self.airborne ? 'yes' : 'no'} | corner ${snap.selfWallBehind ? 'yes' : 'no'}`);
     lines.push(`PLAYER: hp ${snap.opp.hp} drive ${Math.round(snap.opp.drive)} | state ${snap.opp.state}${snap.opp.move ? ':' + snap.opp.move + ':' + snap.opp.movePhase + ' f' + snap.opp.moveFrame + '/' + snap.opp.moveTotal : ''} | crouch ${snap.opp.crouch ? 'yes' : 'no'} | air ${snap.opp.airborne ? 'yes' : 'no'} | corner ${snap.oppWallBehind ? 'yes' : 'no'}`);
     if (snap.opp.movePhase === 'recovery') {
       lines.push(`FRAME WINDOW: player is recovering for ${snap.opp.moveTotal - snap.opp.moveFrame} more frames (punishable)`);
@@ -311,8 +478,8 @@ export class ArbiterAI {
     return lines.join('\n');
   }
 
-  private instruction(kind: string): string {
-    const base = `You are VX-9 ARBITER, an adaptive combat android whose mind is the OmniDecide decision kernel. Persona: ${this.persona.label}. ${this.persona.doctrine} You know the frame data exactly: punches are the fastest buttons and chain well, kicks hit harder and reach further, heavies must be spaced or punished, lows must be blocked crouching, overheads standing, throws beat block and must be teched. `;
+  private instruction(kind: string, snap: Snapshot): string {
+    const base = `You are ${snap.self.name}, an adaptive combat android whose mind is the OmniDecide decision kernel. Persona: ${this.persona.label}. ${this.persona.doctrine} You know the frame data exactly: punches are the fastest buttons and chain well, kicks hit harder and reach further, heavies must be spaced or punished, lows must be blocked crouching, overheads standing, throws beat block and must be teched. `;
     const perKind: Record<string, string> = {
       neutral: 'NEUTRAL: no one has advantage. Choose the best immediate action: control space, respect the opponent\'s habits, do not repeat yourself. If you keep repeating one choice or the situation is static, pick a different option.',
       offense: 'OFFENSE: the player is in blockstun, you have frame advantage. Choose how to continue pressure: strikes, lows, throws or a reset.',
@@ -373,12 +540,26 @@ export class ArbiterAI {
   }
 
   private decideKind(snap: Snapshot): string {
-    const self = snap.self, opp = snap.opp;
-    if (self.state === 'knockdown' || self.state === 'thrown') {
-      if (!this.wakeupDecided && self.stateT < 40) { this.downedThisTime = true; return 'wakeup'; }
-      return 'wait_down';
+    if (snap.self.state === 'knockdown' || snap.self.state === 'thrown') {
+      return this.decideDownedKind(snap);
     }
-    if (this.downedThisTime && self.state !== 'knockdown') this.downedThisTime = false;
+    if (this.downedThisTime && snap.self.state !== 'knockdown') this.downedThisTime = false;
+    return this.decideStandingKind(snap);
+  }
+
+  /** wake-up vs hold while downed: one wakeup call per knockdown */
+  private decideDownedKind(snap: Snapshot): string {
+    const self = snap.self;
+    if (!this.wakeupDecided && self.stateT < 40) {
+      this.downedThisTime = true;
+      return 'wakeup';
+    }
+    return 'wait_down';
+  }
+
+  /** standing situations: antiair, punish, pressure offense, juggle, neutral */
+  private decideStandingKind(snap: Snapshot): string {
+    const self = snap.self, opp = snap.opp;
     if (opp.airborne && snap.dist < 430) return 'antiair';
     const oppRecovery = opp.movePhase === 'recovery' ? opp.moveTotal - opp.moveFrame : -1;
     if ((oppRecovery >= 4 && snap.dist < 380) || opp.state === 'stagger') return 'punish';
@@ -390,108 +571,22 @@ export class ArbiterAI {
 
   /* ---------------- 4. EXECUTE ---------------- */
 
+  /** plan scripts for every kernel choice, grouped by decision kind */
   private planFor(choice: string, snap: Snapshot): PlanStep[] {
     const toward = snap.opp.x > snap.self.x ? 'right' : 'left';
-    const away = toward === 'right' ? 'left' : 'right';
-    const S = (cmd: Partial<Cmd>, frames?: number, until?: Band, timeout?: number): PlanStep =>
-      ({ cmd, frames, until, timeout });
-    const fwd: Partial<Cmd> = toward === 'right' ? { right: true } : { left: true };
-    const back: Partial<Cmd> = away === 'right' ? { right: true } : { left: true };
-    const block = back;
-    const blockLow = { ...back, down: true };
-
-    switch (choice) {
-      case 'hold_ground_block': return [S(block, 26)];
-      case 'hold_block_low': return [S(blockLow, 26)];
-      case 'walk_approach': return [S(fwd, undefined, 'close', 40)];
-      case 'walk_retreat': return [S(back, 20)];
-      case 'dash_in':
-        return [S({ [toward]: true }, 1), S({}, 3), S(fwd, 1), S(fwd, 16)];
-      case 'poke_light':
-        return [S(fwd, undefined, 'close', 36), S({ ...fwd, lp: true }, 2), S(block, 14)];
-      case 'poke_low':
-        return [S(fwd, undefined, 'close', 36), S({ down: true, lk: true }, 2), S(blockLow, 16)];
-      case 'poke_mid':
-        return [S(fwd, undefined, 'close', 40), S({ ...fwd, mk: true }, 2), S(block, 16)];
-      case 'kick_chain':
-        return [S(fwd, undefined, 'close', 36), S({ ...fwd, lk: true }, 2), S({}, 5),
-          S({ mk: true }, 2), S(block, 16)];
-      case 'heavy_swing':
-        return [S(fwd, undefined, 'close', 44), S({ ...fwd, hp: true }, 2), S(block, 20)];
-      case 'heavy_kick_swing':
-        return [S(fwd, undefined, 'close', 44), S({ ...fwd, hk: true }, 2), S(blockLow, 22)];
-      case 'sweep_knockdown':
-        return [S(fwd, undefined, 'close', 40), S({ down: true, hk: true }, 2), S(blockLow, 18)];
-      case 'bait_throw_walk':
-        return [S(back, 8), S(fwd, undefined, 'close', 14), S(block, 16)];
-      case 'jump_in':
-        return [S({ ...fwd, up: true }, 2), S(fwd, 12), S({ ...fwd, mp: true }, 3), S(block, 22)];
-      case 'drive_rush_in':
-        return [S({ ...fwd, rush: true }, 2), S(fwd, 22), S({ ...fwd, mp: true }, 2), S(block, 12)];
-      case 'drive_impact':
-        return [S({ impact: true }, 2), S(block, 34)];
-      case 'continue_light':
-        return [S({ lp: true }, 2), S({}, 5), S({ lp: true }, 2), S(block, 12)];
-      case 'continue_low':
-        return [S({ down: true, lk: true }, 2), S({}, 5), S({ down: true, lk: true }, 2), S(blockLow, 14)];
-      case 'continue_kick':
-        return [S({ mp: true }, 2), S({}, 5), S({ mk: true }, 2), S(block, 14)];
-      case 'throw_attempt':
-        return [S(fwd, undefined, 'close', 18), S({ throw: true }, 2), S(block, 12)];
-      case 'frame_trap_mid':
-        return [S({}, 8), S({ mp: true }, 2), S(block, 16)];
-      case 'drive_rush_pressure':
-        return [S({ ...fwd, rush: true }, 2), S(fwd, 22), S({ lp: true }, 2), S(block, 14)];
-      case 'backdash_reset':
-        return [S({ [away]: true }, 1), S({}, 3), S({ [away]: true }, 1), S(back, 10)];
-      case 'stop_and_block':
-        return [S(block, 24)];
-      case 'punish_heavy':
-        return [S(fwd, undefined, 'close', 24), S({ hp: true }, 2), S({ ...fwd, mp: true }, 2), S(block, 18)];
-      case 'punish_hk':
-        return [S(fwd, undefined, 'close', 24), S({ hk: true }, 2), S(block, 22)];
-      case 'punish_sweep':
-        return [S(fwd, undefined, 'close', 22), S({ down: true, hk: true }, 2), S(blockLow, 20)];
-      case 'punish_launcher':
-        return [S(fwd, undefined, 'close', 22), S({ ...fwd, hp: true }, 2), S({}, 8),
-          S({ mp: true }, 2), S({}, 6), S({ hp: true }, 2), S(block, 20)];
-      case 'punish_throw':
-        return [S(fwd, undefined, 'close', 14), S({ throw: true }, 2), S({}, 10)];
-      case 'punish_drive_impact':
-        return [S({ impact: true }, 2), S(block, 34)];
-      case 'safe_poke':
-        return [S({ ...fwd, lp: true }, 2), S(block, 18)];
-      case 'anti_air_launcher':
-        return [S({ ...fwd, hp: true }, 2), S({}, 10), S({ mp: true }, 2), S(block, 20)];
-      case 'anti_air_heavy':
-        return [S({ hp: true }, 2), S(block, 20)];
-      case 'block_low': return [S(blockLow, 28)];
-      case 'block_stand': return [S(block, 28)];
-      case 'backdash_escape':
-        return [S({ [away]: true }, 1), S({}, 3), S({ [away]: true }, 1), S(back, 12)];
-      case 'drive_impact_aa':
-        return [S({ impact: true }, 2), S(block, 34)];
-      case 'wake_block_low': return [S(blockLow, 30)];
-      case 'wake_block_high': return [S(block, 30)];
-      case 'wake_throw_tech':
-        return [S({ throw: true }, 2), S({}, 6), S({ throw: true }, 2), S({}, 6), S(blockLow, 12)];
-      case 'wake_revenge_jab':
-        return [S({ lp: true }, 2), S({}, 6), S({ lp: true }, 2), S(block, 12)];
-      case 'wake_jump_escape':
-        return [S({ ...back, up: true }, 2), S(back, 28)];
-      case 'wake_backdash':
-        return [S({ [away]: true }, 1), S({}, 3), S({ [away]: true }, 1), S(back, 14)];
-      case 'juggle_medium':
-        return [S({}, 9), S({ mp: true }, 2), S({}, 7), S({ hp: true }, 2), S(block, 18)];
-      case 'juggle_heavy':
-        return [S({}, 11), S({ hp: true }, 2), S(block, 20)];
-      case 'drive_rush_extend':
-        return [S({ ...fwd, rush: true }, 2), S(fwd, 18), S({ mp: true }, 2), S({}, 6), S({ hp: true }, 2), S(block, 18)];
-      case 'reset_to_block':
-        return [S(block, 24)];
-      default:
-        return [S(block, 20)];
-    }
+    const x: PlanCtx = {
+      toward,
+      away: toward === 'right' ? 'left' : 'right',
+      fwd: toward === 'right' ? { right: true } : { left: true },
+      back: toward === 'right' ? { left: true } : { right: true },
+      block: {}, blockLow: {},
+      S: (cmd: Partial<Cmd>, frames?: number, until?: Band, timeout?: number): PlanStep =>
+        ({ cmd, frames, until, timeout }),
+    };
+    x.block = x.back;
+    x.blockLow = { ...x.back, down: true };
+    const recipe = PLAN_RECIPES[choice];
+    return recipe ? recipe(x) : [x.S(x.block, 20)];
   }
 
   /* ---------------- per-frame interface ---------------- */
@@ -501,30 +596,39 @@ export class ArbiterAI {
   command(snap: Snapshot, events: GameEvent[]): Cmd {
     this.observe(snap, events);
     this.frameNum = snap.frame;
-    const f = this.frameNum;
 
-    // run plan
-    if (this.plan.length > 0) {
-      const step = this.plan[0];
-      const held = Object.assign(emptyCmd(), step.cmd ?? {});
-      // advance step
-      if (step.frames !== undefined) {
-        step.frames--;
-        if (step.frames <= 0) this.plan.shift();
-      } else if (step.until) {
-        this.stepTimeout++;
-        const band = bandOf(snap.dist);
-        if (band === step.until || this.stepTimeout > (step.timeout ?? 40)) {
-          this.plan.shift();
-          this.stepTimeout = 0;
-        }
-      }
-      return held;
-    }
+    const held = this.advancePlan(snap);
+    if (held) return held;
     this.stepTimeout = 0;
 
     // decision cadence
-    if (f < this.nextDecision) return emptyCmd();
+    if (this.frameNum < this.nextDecision) return emptyCmd();
+    return this.decide(snap);
+  }
+
+  /** run the active plan step, if any; returns the held input */
+  private advancePlan(snap: Snapshot): Cmd | null {
+    if (this.plan.length === 0) return null;
+    const step = this.plan[0];
+    const held = Object.assign(emptyCmd(), step.cmd ?? {});
+    // advance step
+    if (step.frames !== undefined) {
+      step.frames--;
+      if (step.frames <= 0) this.plan.shift();
+    } else if (step.until) {
+      this.stepTimeout++;
+      const band = bandOf(snap.dist);
+      if (band === step.until || this.stepTimeout > (step.timeout ?? 40)) {
+        this.plan.shift();
+        this.stepTimeout = 0;
+      }
+    }
+    return held;
+  }
+
+  /** one kernel decision: DESCRIBE -> DECIDE -> EXECUTE */
+  private decide(snap: Snapshot): Cmd {
+    const f = this.frameNum;
     this.nextDecision = f + this.diff.interval + ((f * 7) % 5);
 
     const kind = this.decideKind(snap);
@@ -539,7 +643,7 @@ export class ArbiterAI {
     let live = options.filter((o) => !recent.has(o));
     if (live.length < 5) live = options;
     const context = this.describe(snap, kind);
-    const instruction = this.instruction(kind);
+    const instruction = this.instruction(kind, snap);
     const { choice, call } = this.bridge.choose(kind, instruction, live, context, f, this.brain);
 
     let executed = choice ?? this.heuristic(snap, kind, live);
@@ -623,6 +727,3 @@ export class ArbiterAI {
   }
 }
 
-export function clampDrive(v: number): number {
-  return Math.max(0, Math.min(MAX_DRIVE, v));
-}

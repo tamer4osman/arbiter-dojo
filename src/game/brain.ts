@@ -25,7 +25,7 @@
  * JSON with the same fields as odk_brain_entries_report_alloc.
  */
 
-export interface BrainEntry {
+interface BrainEntry {
   wins: number;
   losses: number;
   draws: number;
@@ -33,7 +33,7 @@ export interface BrainEntry {
   ema: number;
 }
 
-export interface LessonReport {
+interface LessonReport {
   key: string;
   kind: string;
   option: string;
@@ -46,7 +46,7 @@ export interface LessonReport {
 const MIN_VISITS = 2;          // ODK_BRAIN_MIN_VISITS
 const SHRINK = 4.0;            // ODK_BRAIN_SHRINK
 const EMA_ALPHA = 0.25;        // ODK_BRAIN_EMA_ALPHA
-export const LOGIT_SCALE = 6.0; // ODK_LOGIT_SCALE
+const LOGIT_SCALE = 6.0; // ODK_LOGIT_SCALE
 const WIN_TH = 0.05;           // >= +0.05 win, <= -0.05 loss
 const KEY_PREFIX = 'choice';   // only the choice primitive has a learning evaluator
 
@@ -139,18 +139,13 @@ export class ExperienceBrain {
   load(json: string): number {
     try {
       const data = JSON.parse(json) as
-        { entries?: Record<string, BrainEntry>; weight?: number };
+        { entries?: Record<string, unknown>; weight?: number };
       if (!data || typeof data !== 'object' || !data.entries) return 0;
       let n = 0;
       for (const [k, e] of Object.entries(data.entries)) {
-        if (!e || typeof e !== 'object') continue;
-        this.entries.set(k, {
-          wins: Math.max(0, Number(e.wins) || 0),
-          losses: Math.max(0, Number(e.losses) || 0),
-          draws: Math.max(0, Number(e.draws) || 0),
-          visits: Math.max(0, Number(e.visits) || 0),
-          ema: Number(e.ema) || 0,
-        });
+        const entry = ExperienceBrain.sanitizeEntry(e);
+        if (!entry) continue;
+        this.entries.set(k, entry);
         n++;
       }
       if (typeof data.weight === 'number' && data.weight >= 0 && data.weight <= 1) {
@@ -160,6 +155,19 @@ export class ExperienceBrain {
     } catch {
       return 0;
     }
+  }
+
+  /** Coerce one saved entry to safe non-negative numbers; null drops it. */
+  private static sanitizeEntry(e: unknown): BrainEntry | null {
+    if (!e || typeof e !== 'object') return null;
+    const r = e as Record<string, unknown>;
+    return {
+      wins: Math.max(0, Number(r.wins) || 0),
+      losses: Math.max(0, Number(r.losses) || 0),
+      draws: Math.max(0, Number(r.draws) || 0),
+      visits: Math.max(0, Number(r.visits) || 0),
+      ema: Number(r.ema) || 0,
+    };
   }
 
   reset(): void {

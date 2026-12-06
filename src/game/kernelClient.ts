@@ -1,14 +1,14 @@
 /* Loads the real OmniDecide WASM kernel in the browser and wraps calls. */
 import { ExperienceBrain } from './brain';
 
-export interface KernelEnvelope {
+interface KernelEnvelope {
   result: unknown;
   confidence: number;
   distribution: Record<string, number>;
   [k: string]: unknown;
 }
 
-export interface ODKernel {
+interface ODKernel {
   kernelVersion: string;
   evaluateChoice(instruction: string, options: string[], context: string,
     opts?: Record<string, unknown>): KernelEnvelope;
@@ -51,7 +51,7 @@ export async function loadKernel(): Promise<ODKernel> {
 }
 
 /* Keep decision text pure ASCII: the kernel runs in ascii mode. */
-export function ascii(s: string): string {
+function ascii(s: string): string {
   return s.replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"')
     .replace(/[\u2013\u2014]/g, '-').replace(/\u00d7/g, 'x')
     .replace(/[^\x20-\x7E\n]/g, '');
@@ -105,45 +105,18 @@ export class KernelBridge {
       const env = this.kernel.evaluateChoice(ascii(instruction), options, ascii(context), { meta: true });
       base.ms = performance.now() - t0;
       base.ok = true;
-      const res = String(env.result ?? '');
-      base.chosen = res;
+      base.chosen = String(env.result ?? '');
       base.confidence = typeof env.confidence === 'number' ? env.confidence : 0;
       this.totalMs += base.ms;
       this.totalCalls++;
       const dist = env.distribution && typeof env.distribution === 'object'
         ? env.distribution as Record<string, number> : {};
-      // Experience re-ranking: shift the kernel's evidence by the brain's
-      // bonus and recompute the calibrated distribution (host-side odk_brain).
+      // Experience re-ranking shifts the kernel's evidence; the kernel still
+      // produces it (host-side odk_brain blend, docs/LEARNING.md).
       if (brain && brain.size > 0) {
-        const probs = options.map((o) => Number(dist[o] ?? 0));
-        const blended = brain.blend(kind, options, probs, brain.weight);
-        let best = 0;
-        for (let i = 1; i < blended.length; i++) {
-          if (blended[i] > blended[best]) best = i;
-        }
-        base.confidence = blended[best];
-        base.top = blended.map((v, i) => [options[i], v] as [string, number])
-          .sort((a, b) => b[1] - a[1])
-          .slice(0, 4);
-        base.chosen = options[best];
-        this.remember(base);
-        return { choice: options[best], call: base };
+        return this.chooseByExperience(base, brain, kind, options, dist);
       }
-      base.top = Object.entries(dist)
-        .sort((a, b) => (b[1] as number) - (a[1] as number))
-        .slice(0, 4)
-        .map(([k, v]) => [k, Number(v)] as [string, number]);
-      this.remember(base);
-      // Map result to a real option (kernel may rephrase)
-      let choice = options.find((o) => o === res);
-      if (!choice) choice = options.find((o) => res.includes(o) || o.includes(res));
-      if (!choice && base.top.length > 0) {
-        const best = base.top[0][0];
-        choice = options.find((o) => o === best);
-      }
-      if (!choice) choice = options[0];
-      base.chosen = choice;
-      return { choice, call: base };
+      return this.chooseFromDistribution(base, options, dist);
     } catch (e) {
       base.ms = performance.now() - t0;
       base.err = e instanceof Error ? e.message : String(e);
@@ -152,8 +125,53 @@ export class KernelBridge {
     }
   }
 
+  /**
+   * Experience path: blend the kernel distribution with the brain's bonus and
+   * take the argmax - the blended top probability becomes the confidence.
+   */
+  private chooseByExperience(base: KernelCall, brain: ExperienceBrain, kind: string,
+    options: string[], dist: Record<string, number>): { choice: string | null; call: KernelCall } {
+    const probs = options.map((o) => Number(dist[o] ?? 0));
+    const blended = brain.blend(kind, options, probs, brain.weight);
+    let best = 0;
+    for (let i = 1; i < blended.length; i++) {
+      if (blended[i] > blended[best]) best = i;
+    }
+    base.confidence = blended[best];
+    base.top = blended.map((v, i) => [options[i], v] as [string, number])
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 4);
+    base.chosen = options[best];
+    this.remember(base);
+    return { choice: options[best], call: base };
+  }
+
+  /** Plain path: rank by the kernel's own distribution, map the raw result. */
+  private chooseFromDistribution(base: KernelCall, options: string[],
+    dist: Record<string, number>): { choice: string | null; call: KernelCall } {
+    base.top = Object.entries(dist)
+      .sort((a, b) => (b[1] as number) - (a[1] as number))
+      .slice(0, 4)
+      .map(([k, v]) => [k, Number(v)] as [string, number]);
+    this.remember(base);
+    // Map result to a real option (kernel may rephrase)
+    const res = base.chosen;
+    let choice = options.find((o) => o === res);
+    if (!choice) choice = options.find((o) => res.includes(o) || o.includes(res));
+    if (!choice && base.top.length > 0) {
+      const best = base.top[0][0];
+      choice = options.find((o) => o === best);
+    }
+    if (!choice) choice = options[0];
+    base.chosen = choice;
+    return { choice, call: base };
+  }
+
   private remember(c: KernelCall): void {
+    /* Bounded ring for the F1 kernel trace: fixed capacity 64, the oldest
+     * entry is dropped once full - memory stays flat over long matches
+     * (push+shift on a fixed cap; O(cap) once per 64 decisions, not per frame). */
     this.calls.push(c);
-    if (this.calls.length > 10) this.calls.shift();
+    if (this.calls.length > 64) this.calls.shift();
   }
 }
