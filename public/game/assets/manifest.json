@@ -2,17 +2,17 @@
  "poses": [
   {
    "id": "kaito_A_idle",
-   "file": "poses/kaito/kaito_A_idle.png",
+   "file": "poses/kaito/kaito_A_idle.webp",
    "sheet": "Kaito Ren_Movement_Defense.jpg",
    "index": 0,
    "label": "idle",
    "w": 396,
    "h": 763,
-   "draw_h": 340.0
+   "draw_h": 340
   },
   {
    "id": "kaito_A_walk_f",
-   "file": "poses/kaito/kaito_A_walk_f.png",
+   "file": "poses/kaito/kaito_A_walk_f.webp",
    "sheet": "Kaito Ren_Movement_Defense.jpg",
    "index": 1,
    "label": "walk_f",
@@ -22,7 +22,7 @@
   },
   {
    "id": "kaito_A_walk_b",
-   "file": "poses/kaito/kaito_A_walk_b.png",
+   "file": "poses/kaito/kaito_A_walk_b.webp",
    "sheet": "Kaito Ren_Movement_Defense.jpg",
    "index": 2,
    "label": "walk_b",
@@ -32,7 +32,7 @@
   },
   {
    "id": "kaito_A_crouch",
-   "file": "poses/kaito/kaito_A_crouch.png",
+   "file": "poses/kaito/kaito_A_crouch.webp",
    "sheet": "Kaito Ren_Movement_Defense.jpg",
    "index": 3,
    "label": "crouch",
@@ -42,17 +42,17 @@
   },
   {
    "id": "kaito_A_crouch_guard",
-   "file": "poses/kaito/kaito_A_crouch_guard.png",
+   "file": "poses/kaito/kaito_A_crouch_guard.webp",
    "sheet": "Kaito Ren_Movement_Defense.jpg",
    "index": 4,
    "label": "crouch_guard",
    "w": 339,
    "h": 615,
-   "draw_h": 274.0
+   "draw_h": 274
   },
   {
    "id": "kaito_A_guard_high",
-   "file": "poses/kaito/kaito_A_guard_high.png",
+   "file": "poses/kaito/kaito_A_guard_high.webp",
    "sheet": "Kaito Ren_Movement_Defense.jpg",
    "index": 5,
    "label": "guard_high",
@@ -62,7 +62,7 @@
   },
   {
    "id": "kaito_A_hit_light",
-   "file": "poses/kaito/kaito_A_hit_light.png",
+   "file": "poses/kaito/kaito_A_hit_light.webp",
    "sheet": "Kaito Ren_Movement_Defense.jpg",
    "index": 6,
    "label": "hit_light",
@@ -72,7 +72,7 @@
   },
   {
    "id": "kaito_A_blockstun",
-   "file": "poses/kaito/kaito_A_blockstun.png",
+   "file": "poses/kaito/kaito_A_blockstun.webp",
    "sheet": "Kaito Ren_Movement_Defense.jpg",
    "index": 7,
    "label": "blockstun",
@@ -82,7 +82,7 @@
   },
   {
    "id": "kaito_A_jump_f",
-   "file": "poses/kaito/kaito_A_jump_f.png",
+   "file": "poses/kaito/kaito_A_jump_f.webp",
    "sheet": "Kaito Ren_Movement_Defense.jpg",
    "index": 8,
    "label": "jump_f",
@@ -92,7 +92,7 @@
   },
   {
    "id": "kaito_A_jump_up",
-   "file": "poses/kaito/kaito_A_jump_up.png",
+   "file": "poses/kaito/kaito_A_jump_up.webp",
    "sheet": "Kaito Ren_Movement_Defense.jpg",
    "index": 9,
    "label": "jump_up",
@@ -102,17 +102,17 @@
   },
   {
    "id": "kaito_A_jump_down",
-   "file": "poses/kaito/kaito_A_jump_down.png",
+   "file": "poses/kaito/kaito_A_jump_down.webp",
    "sheet": "Kaito Ren_Movement_Defense.jpg",
    "index": 10,
    "label": "jump_down",
    "w": 371,
    "h": 644,
-   "draw_h": 287.0
+   "draw_h": 287
   },
   {
    "id": "kaito_A_dash",
-   "file": "poses/kaito/kaito_A_dash.png",
+   "file": "poses/kaito/kaito_A_dash.webp",
    "sheet": "Kaito Ren_Movement_Defense.jpg",
    "index": 11,
    "label": "dash",
@@ -122,7 +122,7 @@
   },
   {
    "id": "kaito_B_jab",
-   "file": "poses/kaito/kaito_B_jab.png",
+   "file": "poses/kaito/kaito_B_jab.webp",
    "sheet": "Kaito Ren_Attacks.jpg",
    "index": 0,
    "label": "jab",
@@ -132,7 +132,7 @@
   },
   {
    "id": "kaito_B_cross",
-   "file": "poses/kaito/kaito_B_cross.png",
+   "file": "poses/kaito/kaito_B_cross.webp",
    "sheet": "Kaito Ren_Attacks.jpg",
    "index": 1,
    "label": "cross",
@@ -142,7 +142,7 @@
   },
   {
    "id": "kaito_B_launcher",
-   "file": "poses/kaito/kaito_B_launcher.png",
+   "file": "poses/kaito/kaito_B_launcher.webp",
    "sheet": "Kaito Ren_Attacks.jpg",
    "index": 2,
    "label": "launcher",
@@ -152,27 +152,27 @@
   },
   {
    "id": "kaito_B_high_kick",
-   "file": "poses/kaito/kaito_B_high_kick.png",
+   "file": "poses/kaito/kaito_B_high_kick.webp",
    "sheet": "Kaito Ren_Attacks.jpg",
    "index": 3,
    "label": "high_kick",
    "w": 813,
    "h": 727,
-   "draw_h": 334.0
+   "draw_h": 334
   },
   {
    "id": "kaito_B_heavy_kick",
-   "file": "poses/kaito/kaito_B_heavy_kick.png",
+   "file": "poses/kaito/kaito_B_heavy_kick.webp",
    "sheet": "Kaito Ren_Attacks.jpg",
    "index": 4,
    "label": "heavy_kick",
    "w": 559,
    "h": 799,
-   "draw_h": 356.0
+   "draw_h": 356
   },
   {
    "id": "kaito_B_sweep",
-   "file": "poses/kaito/kaito_B_sweep.png",
+   "file": "poses/kaito/kaito_B_sweep.webp",
    "sheet": "Kaito Ren_Attacks.jpg",
    "index": 5,
    "label": "sweep",
@@ -182,7 +182,7 @@
   },
   {
    "id": "kaito_C_hit_high",
-   "file": "poses/kaito/kaito_C_hit_high.png",
+   "file": "poses/kaito/kaito_C_hit_high.webp",
    "sheet": "Kaito Ren_Reactions_Signature.jpg",
    "index": 0,
    "label": "hit_high",
@@ -192,7 +192,7 @@
   },
   {
    "id": "kaito_C_hit_body",
-   "file": "poses/kaito/kaito_C_hit_body.png",
+   "file": "poses/kaito/kaito_C_hit_body.webp",
    "sheet": "Kaito Ren_Reactions_Signature.jpg",
    "index": 1,
    "label": "hit_body",
@@ -202,7 +202,7 @@
   },
   {
    "id": "kaito_C_knockdown",
-   "file": "poses/kaito/kaito_C_knockdown.png",
+   "file": "poses/kaito/kaito_C_knockdown.webp",
    "sheet": "Kaito Ren_Reactions_Signature.jpg",
    "index": 2,
    "label": "knockdown",
@@ -212,7 +212,7 @@
   },
   {
    "id": "kaito_C_sig_charge",
-   "file": "poses/kaito/kaito_C_sig_charge.png",
+   "file": "poses/kaito/kaito_C_sig_charge.webp",
    "sheet": "Kaito Ren_Reactions_Signature.jpg",
    "index": 3,
    "label": "sig_charge",
@@ -222,37 +222,37 @@
   },
   {
    "id": "kaito_C_sig_fire",
-   "file": "poses/kaito/kaito_C_sig_fire.png",
+   "file": "poses/kaito/kaito_C_sig_fire.webp",
    "sheet": "Kaito Ren_Reactions_Signature.jpg",
    "index": 4,
    "label": "sig_fire",
    "w": 495,
    "h": 838,
-   "draw_h": 364.0
+   "draw_h": 364
   },
   {
    "id": "kaito_C_dizzy",
-   "file": "poses/kaito/kaito_C_dizzy.png",
+   "file": "poses/kaito/kaito_C_dizzy.webp",
    "sheet": "Kaito Ren_Reactions_Signature.jpg",
    "index": 5,
    "label": "dizzy",
    "w": 441,
    "h": 789,
-   "draw_h": 344.0
+   "draw_h": 344
   },
   {
    "id": "vx9_A_idle",
-   "file": "poses/vx9/vx9_A_idle.png",
+   "file": "poses/vx9/vx9_A_idle.webp",
    "sheet": "VX-9 ARBITER_Movement_Defense.jpg",
    "index": 0,
    "label": "idle",
    "w": 305,
    "h": 506,
-   "draw_h": 374.0
+   "draw_h": 374
   },
   {
    "id": "vx9_A_walk_f",
-   "file": "poses/vx9/vx9_A_walk_f.png",
+   "file": "poses/vx9/vx9_A_walk_f.webp",
    "sheet": "VX-9 ARBITER_Movement_Defense.jpg",
    "index": 1,
    "label": "walk_f",
@@ -262,7 +262,7 @@
   },
   {
    "id": "vx9_A_walk_b",
-   "file": "poses/vx9/vx9_A_walk_b.png",
+   "file": "poses/vx9/vx9_A_walk_b.webp",
    "sheet": "VX-9 ARBITER_Movement_Defense.jpg",
    "index": 2,
    "label": "walk_b",
@@ -272,7 +272,7 @@
   },
   {
    "id": "vx9_A_crouch",
-   "file": "poses/vx9/vx9_A_crouch.png",
+   "file": "poses/vx9/vx9_A_crouch.webp",
    "sheet": "VX-9 ARBITER_Movement_Defense.jpg",
    "index": 3,
    "label": "crouch",
@@ -282,7 +282,7 @@
   },
   {
    "id": "vx9_A_blockstun",
-   "file": "poses/vx9/vx9_A_blockstun.png",
+   "file": "poses/vx9/vx9_A_blockstun.webp",
    "sheet": "VX-9 ARBITER_Movement_Defense.jpg",
    "index": 4,
    "label": "blockstun",
@@ -292,7 +292,7 @@
   },
   {
    "id": "vx9_A_guard_high",
-   "file": "poses/vx9/vx9_A_guard_high.png",
+   "file": "poses/vx9/vx9_A_guard_high.webp",
    "sheet": "VX-9 ARBITER_Movement_Defense.jpg",
    "index": 5,
    "label": "guard_high",
@@ -302,7 +302,7 @@
   },
   {
    "id": "vx9_A_jump_up",
-   "file": "poses/vx9/vx9_A_jump_up.png",
+   "file": "poses/vx9/vx9_A_jump_up.webp",
    "sheet": "VX-9 ARBITER_Movement_Defense.jpg",
    "index": 6,
    "label": "jump_up",
@@ -312,7 +312,7 @@
   },
   {
    "id": "vx9_A_jump_down",
-   "file": "poses/vx9/vx9_A_jump_down.png",
+   "file": "poses/vx9/vx9_A_jump_down.webp",
    "sheet": "VX-9 ARBITER_Movement_Defense.jpg",
    "index": 7,
    "label": "jump_down",
@@ -322,7 +322,7 @@
   },
   {
    "id": "vx9_A_dash",
-   "file": "poses/vx9/vx9_A_dash.png",
+   "file": "poses/vx9/vx9_A_dash.webp",
    "sheet": "VX-9 ARBITER_Movement_Defense.jpg",
    "index": 8,
    "label": "dash",
@@ -332,7 +332,7 @@
   },
   {
    "id": "vx9_B_jab",
-   "file": "poses/vx9/vx9_B_jab.png",
+   "file": "poses/vx9/vx9_B_jab.webp",
    "sheet": "VX-9 ARBITER_Attacks.jpg",
    "index": 0,
    "label": "jab",
@@ -342,7 +342,7 @@
   },
   {
    "id": "vx9_B_cross",
-   "file": "poses/vx9/vx9_B_cross.png",
+   "file": "poses/vx9/vx9_B_cross.webp",
    "sheet": "VX-9 ARBITER_Attacks.jpg",
    "index": 1,
    "label": "cross",
@@ -352,7 +352,7 @@
   },
   {
    "id": "vx9_B_launcher",
-   "file": "poses/vx9/vx9_B_launcher.png",
+   "file": "poses/vx9/vx9_B_launcher.webp",
    "sheet": "VX-9 ARBITER_Attacks.jpg",
    "index": 2,
    "label": "launcher",
@@ -362,7 +362,7 @@
   },
   {
    "id": "vx9_B_high_kick",
-   "file": "poses/vx9/vx9_B_high_kick.png",
+   "file": "poses/vx9/vx9_B_high_kick.webp",
    "sheet": "VX-9 ARBITER_Attacks.jpg",
    "index": 3,
    "label": "high_kick",
@@ -372,7 +372,7 @@
   },
   {
    "id": "vx9_B_heavy_kick",
-   "file": "poses/vx9/vx9_B_heavy_kick.png",
+   "file": "poses/vx9/vx9_B_heavy_kick.webp",
    "sheet": "VX-9 ARBITER_Attacks.jpg",
    "index": 4,
    "label": "heavy_kick",
@@ -382,17 +382,17 @@
   },
   {
    "id": "vx9_B_sweep",
-   "file": "poses/vx9/vx9_B_sweep.png",
+   "file": "poses/vx9/vx9_B_sweep.webp",
    "sheet": "VX-9 ARBITER_Attacks.jpg",
    "index": 5,
    "label": "sweep",
    "w": 834,
    "h": 526,
-   "draw_h": 288.0
+   "draw_h": 288
   },
   {
    "id": "vx9_C_hit_high",
-   "file": "poses/vx9/vx9_C_hit_high.png",
+   "file": "poses/vx9/vx9_C_hit_high.webp",
    "sheet": "VX-9 ARBITER_ Reactions_Signature.jpg",
    "index": 0,
    "label": "hit_high",
@@ -402,7 +402,7 @@
   },
   {
    "id": "vx9_C_hit_body",
-   "file": "poses/vx9/vx9_C_hit_body.png",
+   "file": "poses/vx9/vx9_C_hit_body.webp",
    "sheet": "VX-9 ARBITER_ Reactions_Signature.jpg",
    "index": 1,
    "label": "hit_body",
@@ -412,7 +412,7 @@
   },
   {
    "id": "vx9_C_knockdown",
-   "file": "poses/vx9/vx9_C_knockdown.png",
+   "file": "poses/vx9/vx9_C_knockdown.webp",
    "sheet": "VX-9 ARBITER_ Reactions_Signature.jpg",
    "index": 2,
    "label": "knockdown",
@@ -422,7 +422,7 @@
   },
   {
    "id": "vx9_C_sig_charge",
-   "file": "poses/vx9/vx9_C_sig_charge.png",
+   "file": "poses/vx9/vx9_C_sig_charge.webp",
    "sheet": "VX-9 ARBITER_ Reactions_Signature.jpg",
    "index": 3,
    "label": "sig_charge",
@@ -432,17 +432,17 @@
   },
   {
    "id": "vx9_C_sig_fire",
-   "file": "poses/vx9/vx9_C_sig_fire.png",
+   "file": "poses/vx9/vx9_C_sig_fire.webp",
    "sheet": "VX-9 ARBITER_ Reactions_Signature.jpg",
    "index": 4,
    "label": "sig_fire",
    "w": 522,
    "h": 755,
-   "draw_h": 396.0
+   "draw_h": 396
   },
   {
    "id": "vx9_C_dizzy",
-   "file": "poses/vx9/vx9_C_dizzy.png",
+   "file": "poses/vx9/vx9_C_dizzy.webp",
    "sheet": "VX-9 ARBITER_ Reactions_Signature.jpg",
    "index": 5,
    "label": "dizzy",
@@ -453,89 +453,89 @@
  ],
  "ui": {
   "health_frame": {
-   "file": "ui/health_frame.png",
+   "file": "ui/health_frame.webp",
    "w": 1200,
    "h": 240
   },
   "drive_gauge": {
-   "file": "ui/drive_gauge.png",
+   "file": "ui/drive_gauge.webp",
    "w": 620,
    "h": 175
   },
   "timer_disc": {
-   "file": "ui/timer_disc.png",
+   "file": "ui/timer_disc.webp",
    "w": 390,
    "h": 320
   },
   "portrait_kaito": {
-   "file": "ui/portrait_kaito.png",
+   "file": "ui/portrait_kaito.webp",
    "w": 420,
    "h": 400
   },
   "portrait_vx9": {
-   "file": "ui/portrait_vx9.png",
+   "file": "ui/portrait_vx9.webp",
    "w": 402,
    "h": 400
   },
   "vs_screen": {
-   "file": "ui/vs_screen.png",
+   "file": "ui/vs_screen.webp",
    "w": 1320,
    "h": 513
   },
   "title_emblem": {
-   "file": "ui/title_emblem.png",
+   "file": "ui/title_emblem.webp",
    "w": 580,
    "h": 640
   },
   "ko_banner": {
-   "file": "ui/ko_banner.png",
+   "file": "ui/ko_banner.webp",
    "w": 1275,
    "h": 413
   }
  },
  "vfx": {
   "hitspark": {
-   "file": "vfx/hitspark.png",
+   "file": "vfx/hitspark.webp",
    "w": 530,
    "h": 480
   },
   "heavy_flash": {
-   "file": "vfx/heavy_flash.png",
+   "file": "vfx/heavy_flash.webp",
    "w": 700,
    "h": 635
   },
   "proj_kaito": {
-   "file": "vfx/proj_kaito.png",
+   "file": "vfx/proj_kaito.webp",
    "w": 665,
    "h": 380
   },
   "proj_vx9": {
-   "file": "vfx/proj_vx9.png",
+   "file": "vfx/proj_vx9.webp",
    "w": 625,
    "h": 355
   },
   "parry_ring": {
-   "file": "vfx/parry_ring.png",
+   "file": "vfx/parry_ring.webp",
    "w": 515,
    "h": 650
   },
   "dust": {
-   "file": "vfx/dust.png",
+   "file": "vfx/dust.webp",
    "w": 640,
    "h": 645
   },
   "aura_kaito": {
-   "file": "vfx/aura_kaito.png",
+   "file": "vfx/aura_kaito.webp",
    "w": 280,
    "h": 701
   },
   "aura_vx9": {
-   "file": "vfx/aura_vx9.png",
+   "file": "vfx/aura_vx9.webp",
    "w": 298,
    "h": 701
   },
   "ko_burst": {
-   "file": "vfx/ko_burst.png",
+   "file": "vfx/ko_burst.webp",
    "w": 890,
    "h": 791
   }

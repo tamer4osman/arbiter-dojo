@@ -6,7 +6,7 @@ export const metadata: Metadata = {
   description:
     "A 2.5D browser fighting game where the opponent's mind is the OmniDecide decision kernel running as WebAssembly. It watches what you do and learns to beat you.",
   icons: {
-    icon: "/game/assets/ui/title_emblem.png",
+    icon: "/game/assets/ui/title_emblem.webp",
   },
 };
 
